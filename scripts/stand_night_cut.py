@@ -78,9 +78,23 @@ EVENING_WAVE_SLOTS = (
 #: В каком окне после слота слот считается выполненным.
 SLOT_WINDOW = timedelta(minutes=10)
 
-#: Разведение регионов по слотам (`CLASSIFIER_WAVE_REGION_SPREAD_SECONDS`,
-#: дефолт 3000 с) — столько занимает последняя волна ночи.
-REGION_SPREAD_SECONDS = 3000
+
+#: Разведение регионов по слотам (``CLASSIFIER_WAVE_REGION_SPREAD_SECONDS``) —
+#: столько занимает последняя волна ночи.
+#:
+#: Раньше здесь стояла жёсткая копия дефолта (3000). Это молчаливый расхождение:
+#: при смене env окно готовности суда уезжало, а срез показывал «вердикт» не по
+#: той ночи. Найдено ролью «эффективность и дублям» на обкатке 29.11.
+def _region_spread_seconds() -> int:
+    try:
+        from config.runtime import get_wave_region_spread_seconds
+
+        return int(float(get_wave_region_spread_seconds()))
+    except Exception:  # noqa: BLE001 — без конфигурации считаем дефолтом
+        return 3000
+
+
+REGION_SPREAD_SECONDS = _region_spread_seconds()
 
 #: Запас после последнего слота, чтобы строка «succeeded» уже попала в лог.
 VERDICT_MARGIN = timedelta(minutes=10)
@@ -113,9 +127,25 @@ BASELINE_MAX_AGE = timedelta(hours=6)
 
 _TS_RE = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})")
 _REVOKED_RE = re.compile(r"Discarding revoked task:\s*(?P<task>tasks\.[A-Za-z0-9_.]+)")
-_SUCCEEDED_RE = re.compile(r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[[^\]]+\] succeeded")
+_SUCCEEDED_RE = re.compile(
+    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[[^\]]+\] succeeded(?: in (?P<dur>[0-9.]+)s)?"
+)
 _PUBLISHED_RE = re.compile(r"daily digest: регион=\S+ опубликовано=True")
 _FANOUT_RE = re.compile(r"daily digest: веер — регионов=(\d+)")
+
+#: Число мест публикации на стенде: ``--concurrency=2`` у волнового юнита.
+DEFAULT_SLOTS = 2
+
+#: Правило, по которому снята база хвоста. Смена правила означает, что старая
+#: база несопоставима и её надо переснять (см. `load_baseline`).
+#: v2 — хвост ночи считается по **аргументам** задач (сводка и вечерние волны),
+#: а не по именам: в хвосте весь день лежат дневные волны и лента хаба.
+BASELINE_DEFINITION = "night-own-v2"
+
+#: Темы вечерних волн — те, чьи региональные задачи принадлежат **этой ночи**.
+#: Дневные волны (`novost`, `kultura`, `reklama`, `union`, `detsad`) и лента
+#: хаба (`copy`/`setka`) к ночи не относятся: их задачи лежат в хвосте весь день.
+NIGHT_WAVE_THEMES = ("admin", "sport")
 
 
 def parse_ts(line: str) -> Optional[datetime]:
@@ -175,6 +205,17 @@ def scan_lines(
         "digest_published": 0,
         "digest_regions_seen": 0,
         "digest_fanout_regions": None,
+        # Занятое слот-время по классам задач: сколько секунд слот публикации
+        # стоял под сводкой, под волнами и под прочим (бюджет ночи).
+        "duration_by_class": {
+            "wave": {"n": 0, "sec": 0.0, "max": 0.0},
+            "digest": {"n": 0, "sec": 0.0, "max": 0.0},
+            "other": {"n": 0, "sec": 0.0, "max": 0.0},
+        },
+        "last_success_ts": None,
+        # Последняя успешная **публикационная** задача (волна или сводка):
+        # после неё слоты публикации уже не нужны — это и есть простой хвоста.
+        "last_publication_ts": None,
     }
     for raw in lines:
         out["lines_total"] += 1
@@ -212,8 +253,21 @@ def scan_lines(
             out["succeeded_by_task"][task] += 1
             if ts is not None:
                 out["succeeded_moments"].append((leaf, ts))
+                if out["last_success_ts"] is None or ts > out["last_success_ts"]:
+                    out["last_success_ts"] = ts
             if leaf == "run_all_regions_theme":
                 out["waves_succeeded"] += 1
+            bucket = out["duration_by_class"][classify_task(task)]
+            bucket["n"] += 1
+            if bucket is not out["duration_by_class"]["other"] and ts is not None:
+                if out["last_publication_ts"] is None or ts > out["last_publication_ts"]:
+                    out["last_publication_ts"] = ts
+            try:
+                duration = float(succeeded.group("dur"))
+            except (TypeError, ValueError):
+                duration = 0.0
+            bucket["sec"] += duration
+            bucket["max"] = max(bucket["max"], duration)
 
         if _PUBLISHED_RE.search(raw):
             out["digest_published"] += 1
@@ -223,6 +277,125 @@ def scan_lines(
         if fanout:
             out["digest_fanout_regions"] = int(fanout.group(1))
     return out
+
+
+def slot_budget(
+    log_stats: Dict[str, Any],
+    since: Optional[datetime],
+    until: Optional[datetime],
+    *,
+    slots: int = DEFAULT_SLOTS,
+) -> Dict[str, Any]:
+    """Бюджет ночи: сколько слот-времени съел каждый класс и хватило ли ёмкости.
+
+    **Зачем.** Гейты отвечают на вопрос «вышли ли волны», но не отвечают на
+    вопрос «почему не вышли». Без счёта занятых слотов ночь красная по
+    следствию, а решение (фото в сборнике, второй юнит, сдвиг слота) приходится
+    угадывать. Бюджет даёт три числа: сколько слот-времени занял каждый класс,
+    какова загрузка ёмкости и сколько мест публикации нужно, чтобы спрос влез.
+
+    **Как считается спрос.** Сумма времени успешных задач **плюс оценка
+    потерянных**: отброшенная по сроку задача заняла бы столько же, сколько
+    средняя успешная задача того же класса. Без этой добавки загрузка
+    показывала бы зелёную ночь, в которой четверть волн пропала молча (P253):
+    пропавшие задачи слота не занимали — они в нём и не дошли.
+
+    **Что это не.** Не гейт: решение о том, красная ночь или нет, принимают
+    гейты приёмки (волны вышли / не вышли, сборники вышли / не вышли). Бюджет
+    объясняет причину и даёт владельцу цену каждого варианта.
+    """
+    window_sec = 0.0
+    if since is not None:
+        end = until or datetime.now(MSK)
+        window_sec = max(0.0, (end - since).total_seconds())
+    capacity = window_sec * max(1, int(slots))
+
+    durations = log_stats.get("duration_by_class") or {}
+    revoked = log_stats.get("revoked_by_class") or {}
+    classes: Dict[str, Dict[str, Any]] = {}
+    demand = 0.0
+    for klass in ("digest", "wave", "other"):
+        bucket = durations.get(klass) or {"n": 0, "sec": 0.0, "max": 0.0}
+        done = int(bucket.get("n") or 0)
+        spent = float(bucket.get("sec") or 0.0)
+        lost = int(revoked.get(klass) or 0)
+        avg = (spent / done) if done else 0.0
+        lost_sec = avg * lost
+        demand += spent + lost_sec
+        classes[klass] = {
+            "succeeded": done,
+            "sec": spent,
+            "max_sec": float(bucket.get("max") or 0.0),
+            "avg_sec": avg,
+            "lost": lost,
+            "lost_sec": lost_sec,
+            "share_pct": 0.0,
+        }
+
+    # Простой хвоста: слоты свободны, а спрос уже кончился (или пропал по сроку).
+    idle_tail = 0.0
+    last_publication = log_stats.get("last_publication_ts")
+    if since is not None and until is not None and last_publication is not None:
+        idle_tail = max(0.0, (until - last_publication).total_seconds())
+
+    load_pct = (100.0 * demand / capacity) if capacity else 0.0
+    needed = 0
+    if window_sec > 0:
+        needed = int(-(-demand // window_sec))  # ceil без импорта math
+    return {
+        "slots": int(slots),
+        "window_sec": window_sec,
+        "capacity_sec": capacity,
+        "demand_sec": demand,
+        "load_pct": load_pct,
+        "needed_slots": needed,
+        "idle_tail_sec": idle_tail,
+        "classes": classes,
+    }
+
+
+def budget_lines(budget: Dict[str, Any]) -> List[str]:
+    """Бюджет ночи — человекочитаемыми строками."""
+    if budget["window_sec"] <= 0:
+        return ["бюджет ночи: окно ещё не началось (срез снят до слота сводки)"]
+    lines = [
+        "бюджет ночи: %d место(а) публикации, ёмкость %.1f слот-ч, спрос %.1f слот-ч (%.0f%%)"
+        % (
+            budget["slots"],
+            budget["capacity_sec"] / 3600,
+            budget["demand_sec"] / 3600,
+            budget["load_pct"],
+        )
+    ]
+    for klass in ("digest", "wave", "other"):
+        row = budget["classes"][klass]
+        if not row["succeeded"] and not row["lost"]:
+            continue
+        lines.append(
+            "  %-6s успешно=%4d занято=%7.0f с (%.2f слот-ч) средняя=%5.0f с "
+            "макс=%5.0f с | потеряно=%3d (≈%6.0f с)"
+            % (
+                klass,
+                row["succeeded"],
+                row["sec"],
+                row["sec"] / 3600,
+                row["avg_sec"],
+                row["max_sec"],
+                row["lost"],
+                row["lost_sec"],
+            )
+        )
+    if budget["needed_slots"]:
+        lines.append(
+            "  спрос требует %d место(а) публикации (иначе часть заданий истекает по сроку)"
+            % budget["needed_slots"]
+        )
+    if budget["idle_tail_sec"] > 0:
+        lines.append(
+            "  простой хвоста: %.1f слот-ч (слоты свободны, а спрос уже не пришёл)"
+            % (budget["idle_tail_sec"] / 3600)
+        )
+    return lines
 
 
 def digest_publications_db(
@@ -351,7 +524,7 @@ def night_window(now: Optional[datetime] = None) -> Dict[str, Any]:
         second=0,
         microsecond=0,
     )
-    ready_at = last_slot + timedelta(seconds=REGION_SPREAD_SECONDS) + VERDICT_MARGIN
+    ready_at = last_slot + timedelta(seconds=_region_spread_seconds()) + VERDICT_MARGIN
     if mode == "active" and moment >= ready_at:
         mode = "verdict"
     return {
@@ -464,43 +637,119 @@ def redis_snapshot(broker_url: str) -> Dict[str, Any]:
     """Хвост ``unacked``, очереди и состав хвоста по задачам."""
     from kombu import Connection
 
-    sys.path.insert(0, str(REPO_ROOT / "scripts"))
-    from restore_unacked import describe  # noqa: E402
-
     with Connection(broker_url) as conn:
         client = conn.default_channel.client
         raw = client.hgetall("unacked")
         queues = {name: int(client.llen(name)) for name in QUEUES}
 
     composition: Dict[str, int] = {}
+    lenta = 0
+    night = 0
     for payload in raw.values():
         try:
-            task, _queue, _args, _headers = describe(payload)
+            task, args, kwargs = payload_parts(payload)
         except Exception:  # noqa: BLE001 — битое сообщение не должно ронять отчёт
-            task = "<не разобрано>"
+            task, args, kwargs = "<не разобрано>", [], {}
         composition[task] = composition.get(task, 0) + 1
+        if is_lenda_task(args, kwargs):
+            lenta += 1
+        if is_night_publication(task, args, kwargs):
+            night += 1
     return {
         "unacked": len(raw),
         "unacked_by_task": composition,
+        "lenda": lenta,
+        "night_publication": night,
         "queues": queues,
     }
 
 
-def publication_tasks_count(composition: Dict[str, int]) -> int:
-    """Сколько в хвосте `unacked` сообщений **волн и сводки**.
+def is_lenda_task(args: List[Any], kwargs: Dict[str, Any]) -> bool:
+    """Лента хаба? Тик волны `region_code="copy"`, `theme="setka"`.
+
+    Отличается от волновых задач **региона** тем, что лента ходит раз в пять
+    минут весь день (06:00–23:00), а волны региона — веером по слоту. В хвосте
+    `unacked` лента копится весь день и к ночи отношения не имеет.
+    """
+    region = str(kwargs.get("region_code") or (args[0] if args else ""))
+    theme = str(kwargs.get("theme") or (args[1] if len(args) > 1 else ""))
+    return region == "copy" and theme == "setka"
+
+
+def payload_parts(payload: bytes) -> Tuple[str, List[Any], Dict[str, Any]]:
+    """Задача, позиционные аргументы и kwargs из сообщения kombu.
+
+    ``restore_unacked.describe`` отдаёт только kwargs, а вечерняя волна
+    приходит позиционными аргументами (``args=[region, theme]``) — поэтому
+    разбираем тело сообщения сами.
+    """
+    import base64
+    import json as _json
+
+    from kombu.utils.json import loads
+
+    message, _exchange, _routing = loads(payload)
+    headers = message.get("headers") or {}
+    task = str(headers.get("task") or "?")
+    args: List[Any] = []
+    kwargs: Dict[str, Any] = {}
+    try:
+        body = _json.loads(base64.b64decode(message["body"]))
+        args = list(body[0] or [])
+        kwargs = dict(body[1] or {})
+    except Exception:  # noqa: BLE001 — битое сообщение не должно ронять отчёт
+        pass
+    return task, args, kwargs
+
+
+def is_night_publication(task: str, args: List[Any], kwargs: Dict[str, Any]) -> bool:
+    """Задача **этой ночи** — сводка или вечерняя волна?
+
+    В хвосте `unacked` весь день лежит **дневная** работа: региональные задачи
+    волны `novost` (20:40, окно разведения 50 мин) и тики ленты хаба. Живой
+    замер 29.11 19:41→20:14: хвост вырос с 33 до 62 задач **до слота сводки** —
+    гейт «в хвосте нет волн/сводки» краснел на ночи, которая даже не
+    началась (тот же класс, что P260: критерий неверно).
+
+    Поэтому в хвосте ночи считаются только задачи ночи: сводка
+    (``publish_daily_digest_region``), мамы вечерних волн
+    (``run_all_regions_theme``) и их региональные задачи (темы `admin`,
+    `sport`). Дневные волны и лента хаба в счёт не входят.
+    """
+    leaf = task.rsplit(".", 1)[-1]
+    if leaf in ("publish_daily_digest_region", "run_all_regions_theme"):
+        return True
+    if leaf == "parse_and_publish_theme":
+        theme = str(kwargs.get("theme") or (args[1] if len(args) > 1 else ""))
+        return theme in NIGHT_WAVE_THEMES
+    return False
+
+
+def publication_tasks_count(composition: Dict[str, int], lenta: int = 0) -> int:
+    """Сколько в хвосте `unacked` сообщений волн и сводки — **грубая оценка**.
+
+    ⚠️ **Гейт приёмки эту функцию не использует:** ему нужен точный счёт задач
+    **этой ночи** — по аргументам сообщения (``redis_snapshot`` →
+    ``night_publication``, см. ``is_night_publication``). Здесь — состав хвоста
+    для отчёта.
 
     Хвост колышется: периодические задачи (`dispatch_ad_reposts`,
     `dispatch_broadcasts`, `scan_suggested_ads`) в нём **живут минутами** — они
     в работе, и через минуту будут подтверждены. 27.11 хвост гулял 10 → 13 →
     10 → 14 за час. Считать гейтом весь хвост — значит ловить эту чехарду и
     получать ложную тревогу; ловить надо **только то, что означает потерю
-    публикации**, — задачи волн и сводки (как и с отбрасываниями).
+    публикации этой ночи**.
+
+    ``composition`` — счётчик «задача → сколько», ``lenta`` — сколько из них
+    пришлось на ленту хаба (её тики раз в пять минут весь день; в хвосте ночи
+    их нет — после 23:52 они не приходят, а до слота сводки это дневная
+    очередь, а не ночная потеря).
     """
     total = 0
     for task, count in (composition or {}).items():
         if classify_task(task) in ("wave", "digest"):
             total += int(count)
-    return total
+    return max(0, total - int(lenta or 0))
 
 
 def memory_free_mb() -> Optional[int]:
@@ -540,6 +789,12 @@ def load_baseline(
         # База старого формата (без счёта волн/сводки) — она измеряла весь хвост,
         # а весь хвост колышется. Такая база не годится: считаем заново.
         return None
+    if data.get("definition") != BASELINE_DEFINITION:
+        # База снята по **старому** правилу (хвост целиком, включая ленту хаба) —
+        # с новым правилом она несопоставима: переснимаем (живой замер 29.11:
+        # хвост вырос с 33 до 58 ещё до слота сводки, и гейт краснел на здоровой
+        # ночи, которая ещё не началась).
+        return None
     if data.get("night") and str(data["night"]) != night:
         return None
     try:
@@ -569,6 +824,7 @@ def save_baseline(
                 "ts": now.isoformat(),
                 "unacked": int(unacked),
                 "publication": int(publication),
+                "definition": BASELINE_DEFINITION,
             },
             ensure_ascii=False,
         ),
@@ -751,6 +1007,9 @@ def render(report: Dict[str, Any]) -> str:
         )
     lines.append("")
     lines.append("--- подробности ---")
+    budget = report.get("budget")
+    if budget:
+        lines.extend(budget_lines(budget))
     slots = report.get("slots") or []
     if slots:
         lines.append(
@@ -886,6 +1145,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         help="файл базы хвоста unacked (по умолчанию logs/night_cut_baseline.json)",
     )
     parser.add_argument("--out", default="", help="куда положить JSON-отчёт")
+    parser.add_argument(
+        "--slots",
+        type=int,
+        default=DEFAULT_SLOTS,
+        help="сколько мест публикации у волнового юнита (по умолчанию — %d)" % DEFAULT_SLOTS,
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if str(REPO_ROOT) not in sys.path:
@@ -965,6 +1230,20 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     for path in found:
         lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
     report["logs"] = scan_lines(lines, since=since, until=until)
+    # Бюджет считаем по логу **волнового** юнита: только он держит места
+    # публикации. Общий воркер обслуживает очередь `celery`, и его задачи в
+    # бюджет публикации не входят — иначе в спрос попадает чужое.
+    publishing_logs = [path for path in found if "wave" in path.name] or found
+    publishing_lines: List[str] = []
+    for path in publishing_logs:
+        publishing_lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
+    report["budget"] = slot_budget(
+        scan_lines(publishing_lines, since=since, until=until),
+        since,
+        until,
+        slots=int(args.slots),
+    )
+    report["budget"]["source"] = [path.name for path in publishing_logs]
     report["slots"] = wave_slot_status(report["logs"]["succeeded_moments"], since)
 
     redis_stats: Dict[str, Any] = {}
@@ -975,9 +1254,11 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             redis_stats = {"error": "%s: %s" % (type(exc).__name__, exc)}
     report["redis"] = redis_stats
     if "unacked_by_task" in redis_stats:
-        redis_stats["publication"] = publication_tasks_count(
-            redis_stats.get("unacked_by_task") or {}
-        )
+        # Гейт «в хвосте нет волн/сводки» считает **задачи этой ночи** (сводка,
+        # мамы вечерних волн и их региональные задачи). Дневные волны и лента
+        # хаба в хвосте лежат весь день и к ночи отношения не имеют — иначе
+        # критерий краснеет ещё до слота сводки (живой замер 29.11).
+        redis_stats["publication"] = int(redis_stats.get("night_publication") or 0)
 
     # База хвоста: без неё гейт «в хвосте нет волн/сводки» не судим (хвост
     # прошлой ночи лежит часами). База пишется один раз — в окне подготовки,

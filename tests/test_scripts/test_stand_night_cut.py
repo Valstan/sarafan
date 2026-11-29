@@ -249,7 +249,7 @@ def test_load_baseline_ignores_stale_file(tmp_path) -> None:
     path = tmp_path / "baseline.json"
     path.write_text(
         '{"night": "2026-11-27", "ts": "2026-11-20T21:30:00+03:00", '
-        '"unacked": 5, "publication": 2}',
+        '"unacked": 5, "publication": 2, "definition": "night-own-v2"}',
         encoding="utf-8",
     )
     since = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
@@ -260,7 +260,7 @@ def test_load_baseline_reads_fresh_file(tmp_path) -> None:
     path = tmp_path / "baseline.json"
     path.write_text(
         '{"night": "2026-11-27", "ts": "2026-11-27T21:30:00+03:00", '
-        '"unacked": 13, "publication": 10}',
+        '"unacked": 13, "publication": 10, "definition": "night-own-v2"}',
         encoding="utf-8",
     )
     since = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
@@ -283,7 +283,7 @@ def test_load_baseline_ignores_another_night(tmp_path) -> None:
     path = tmp_path / "baseline.json"
     path.write_text(
         '{"night": "2026-11-26", "ts": "2026-11-26T21:30:00+03:00", '
-        '"unacked": 13, "publication": 10}',
+        '"unacked": 13, "publication": 10, "definition": "night-own-v2"}',
         encoding="utf-8",
     )
     since = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
@@ -406,3 +406,204 @@ def test_build_gates_count_slots_and_digest_from_db() -> None:
 )
 def test_parse_iso_moment(value: str, expected: datetime) -> None:
     assert snc.parse_iso_moment(value) == expected
+
+
+# --- Бюджет слотов ночи ------------------------------------------------------
+#
+# Гейты отвечают на вопрос «вышли ли волны», но не отвечают на вопрос «почему
+# не вышли»: без счёта занятых слотов ночь красная по следствию, а решение
+# (фото в сборнике, второй юнит, сдвиг слота) приходится угадывать.
+
+
+def test_scan_lines_collects_slot_time_by_class() -> None:
+    """Слот-время считается по классам: сводка и волны — разные статьи расхода."""
+    lines = [
+        _line(
+            "2026-11-28 21:45:00,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in 438.0s: {}",
+        ),
+        _line(
+            "2026-11-28 22:02:10,000",
+            "Task tasks.parsing_scheduler_tasks.parse_and_publish_theme[bbb] "
+            "succeeded in 30.0s: {}",
+        ),
+    ]
+    stats = snc.scan_lines(lines)
+    assert stats["duration_by_class"]["digest"]["sec"] == 438.0
+    assert stats["duration_by_class"]["digest"]["max"] == 438.0
+    assert stats["duration_by_class"]["wave"]["sec"] == 30.0
+    assert stats["duration_by_class"]["wave"]["n"] == 1
+
+
+def test_slot_budget_measures_demand_against_capacity() -> None:
+    """Ёмкость ночи — это места публикации, умноженные на окно."""
+    since = datetime(2026, 11, 28, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 5, 0, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-28 21:45:00,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in 3600.0s: {}",
+        )
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2)
+    assert budget["capacity_sec"] == 2 * 26400  # окно 21:40→05:00 = 7 ч 20 мин
+    assert budget["demand_sec"] == 3600.0
+    assert budget["load_pct"] < 100
+
+
+def test_slot_budget_counts_lost_publications_into_demand() -> None:
+    """Пропавшая по сроку задача тоже занимала бы слот.
+
+    Регрессия на смысл замера: без этой добавки ночь 28.11→29.11 выглядела бы
+    зелёной по загрузке (39 000 с из 52 800), хотя 227 волн истекли в очереди.
+    """
+    since = datetime(2026, 11, 28, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 5, 0, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-28 22:02:00,000",
+            "Task tasks.parsing_scheduler_tasks.parse_and_publish_theme[aaa] "
+            "succeeded in 100.0s: {}",
+        ),
+        _line(
+            "2026-11-28 22:30:00,000",
+            "Discarding revoked task: tasks.parsing_scheduler_tasks.parse_and_publish_theme[bbb]",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2)
+    wave = budget["classes"]["wave"]
+    assert wave["succeeded"] == 1
+    assert wave["lost"] == 1
+    assert wave["lost_sec"] == 100.0
+    assert budget["demand_sec"] == 200.0
+
+
+def test_slot_budget_reports_how_many_publication_slots_are_needed() -> None:
+    """Вопрос «сколько мест публикации нужно» — это и есть цена решения."""
+    since = datetime(2026, 11, 28, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 5, 0, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-28 21:45:00,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in %0.1fs: {}"
+            % (2 * 26400),
+        )
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2)
+    assert budget["load_pct"] == 100.0
+    assert budget["needed_slots"] == 2
+
+
+def test_slot_budget_reports_idle_tail_after_last_publication() -> None:
+    """Простой хвоста — слоты свободны, а спрос уже не пришёл.
+
+    Это и есть «воронка» ночи: волны истекли в очереди, а слоты стояли
+    свободными после последней публикации.
+    """
+    since = datetime(2026, 11, 28, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 5, 0, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-29 03:07:53,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in 400.0s: {}",
+        ),
+        _line(
+            "2026-11-29 04:59:00,000",
+            "Task tasks.celery_app.some_periodic[zzz] succeeded in 1.0s: {}",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2)
+    # Простой считается от последней ПУБЛИКАЦИИ, а не от последней задачи:
+    # периодика слот публикации не занимает.
+    assert 6700 < budget["idle_tail_sec"] < 6800
+
+
+def test_budget_lines_are_human_readable() -> None:
+    """Отчёт читает человек, а не машина: в строках есть и роли, и числа."""
+    since = datetime(2026, 11, 28, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 5, 0, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-28 21:45:00,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in 3600.0s: {}",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2)
+    text = "\n".join(snc.budget_lines(budget))
+    assert "бюджет ночи" in text
+    assert "digest" in text
+    assert "место(а) публикации" in text
+
+
+def test_region_spread_reads_env_not_hardcoded_default(monkeypatch) -> None:
+    """Окно готовности суда — из env, а не из жёсткой копии дефолта.
+
+    Регрессия на находку роли «эффективность и дублям»: с жёсткой копией
+    смена ``CLASSIFIER_WAVE_REGION_SPREAD_SECONDS`` сдвигала окно суда, и срез
+    выносил вердикт не по той ночи — молча.
+    """
+    monkeypatch.setenv("CLASSIFIER_WAVE_REGION_SPREAD_SECONDS", "600")
+    assert snc._region_spread_seconds() == 600
+    monkeypatch.setenv("CLASSIFIER_WAVE_REGION_SPREAD_SECONDS", "3000")
+    assert snc._region_spread_seconds() == 3000
+
+
+def test_lenta_task_is_recognised_by_arguments() -> None:
+    """Лента хаба — тик волны `region_code="copy"`, `theme="setka"`.
+
+    Живой замер 29.11: её задачи копятся в хвосте `unacked` весь день, и гейт
+    «в хвосте нет волн/сводки» краснел ещё до слота сводки — то есть на ночи,
+    которая даже не началась.
+    """
+    assert snc.is_lenda_task([], {"region_code": "copy", "theme": "setka"}) is True
+    assert snc.is_lenda_task(["copy", "setka"], {}) is True
+    assert snc.is_lenda_task(["oparino", "admin"], {}) is False
+    assert snc.is_lenda_task([], {}) is False
+
+
+def test_night_publication_counts_only_night_tasks() -> None:
+    """В хвосте ночи — сводка и вечерние волны; дневные волны и лента — нет.
+
+    Живой замер 29.11 19:41→20:14: хвост вырос с 33 до 62 задач **до слота
+    сводки** — это были региональные задачи дневной волны `novost`. Считать
+    их «хвостом ночи» нельзя: критерий краснеет на ночи, которая не началась.
+    """
+    digest = "tasks.digest_tasks.publish_daily_digest_region"
+    wave = "tasks.parsing_scheduler_tasks.parse_and_publish_theme"
+    assert snc.is_night_publication(digest, ["oparino"], {}) is True
+    assert (
+        snc.is_night_publication("tasks.parsing_scheduler_tasks.run_all_regions_theme", [], {})
+        is True
+    )
+    assert snc.is_night_publication(wave, ["oparino", "admin"], {}) is True
+    assert snc.is_night_publication(wave, ["oparino", "sport"], {}) is True
+    assert snc.is_night_publication(wave, ["oparino", "novost"], {}) is False
+    assert snc.is_night_publication(wave, [], {"region_code": "copy", "theme": "setka"}) is False
+    assert snc.is_night_publication("tasks.celery_app.dispatch_ad_reposts", [], {}) is False
+
+
+def test_publication_tasks_count_excludes_lenta() -> None:
+    """В хвосте ночи считаются волны и сводка — без дневной очереди ленты."""
+    composition = {"tasks.parsing_scheduler_tasks.parse_and_publish_theme": 33}
+    assert snc.publication_tasks_count(composition) == 33
+    assert snc.publication_tasks_count(composition, lenta=33) == 0
+    assert snc.publication_tasks_count(composition, lenta=5) == 28
+
+
+def test_baseline_of_old_definition_is_not_taken(tmp_path) -> None:
+    """База, снятая по старому правилу, несопоставима — её переснимают."""
+    path = tmp_path / "baseline.json"
+    path.write_text(
+        '{"night": "2026-11-29", "ts": "2026-11-29T19:41:00+03:00", '
+        '"unacked": 33, "publication": 33}',
+        encoding="utf-8",
+    )
+    since = datetime(2026, 11, 29, 21, 40, tzinfo=MSK)
+    assert snc.load_baseline(path, "2026-11-29", since) is None
+    snc.save_baseline(path, "2026-11-29", 58, 2, since)
+    assert snc.load_baseline(path, "2026-11-29", since) is not None
