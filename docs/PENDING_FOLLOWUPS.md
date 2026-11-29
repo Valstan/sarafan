@@ -102,6 +102,7 @@
 
 ## 🟡 Техдолги
 
+- **P263** [🟡 Локалитеты «Малмыж-Инфо» в `region_configs.localities` неполны (3 из ~30 деревень): доноры из наших деревень без VK-города остаются «не знаю» и уходят владельцу на разбор глазами (26 шт. на 29.11)](pending/P263-lokality-mi-ne-polny-donory-ne-opredelyayutsya.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P262** [🟡 Полный прогон на боевой машине падает на VK-токен-роутере: порядок READ-кандидатов балансируется по живым счётчикам в Redis — тест зависит от состояния машины](pending/P262-polnyy-progon-na-boevoy-mashine-padaet-na-vk-token-router.md) · `⏱ 2026-11-28 · snooze 0 · fresh`
 - **P261** [🟡 Система мозга заведена (промт КАРМАНА #203): линза, реестр экспертов, порядок приёма, гейт — но совет ещё не обкатан на живом крупном задании](pending/P261-sistema-mozga-zavedena-sovet-ne-obkatan.md) · `⏱ 2026-11-28 · snooze 0 · fresh`
 - **P260** [🔴 Критерии ночного среза были неверны: вердикт краснел на здоровой ночи](pending/P260-kriterii-nochnogo-sreza-byli-neverny.md) · `⏱ 2026-11-27 · snooze 0 · fresh`

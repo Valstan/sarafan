@@ -1,0 +1,965 @@
+"""«Свой район или не его» — проверка донора по городу сообщества (P229).
+
+**Что чинит.** Жалоба владельца 28.11: в ленте Опаринского района и в «Малмыж-Инфо»
+выходят новости из других районов, и материал выглядит как местный. Разбор показал,
+что виновник — **сообщество, заведённое в пуле не того района**: группа
+«Стрельский сельский Дом Культуры» (VK 205258796) стоит в пуле ``oparino``, а её
+город по VK — «Стрелка», **Вадский район, Нижегородская область** (настоящая
+Стрельская — это ``city_id=1132567``, Опаринский район). Название группы совпало с
+населённым пунктом нашего района, и проверка по названию её пропустила.
+
+**Почему город, а не название.** Название — не география: «Стрельский» ≠
+«Стрельская», а «Речной» есть и в Опаринском, и в Кумёнском районе. Город
+сообщества (``groups.getById fields=city``) — это и есть адрес группы; через
+``database.getCities`` он превращается в пару «район + область», которую можно
+сравнить с нашими районами. Сравнение по названию остаётся **запасным** путём:
+когда город неизвестен (деревня без VK-города, личная страница) — и тогда
+«не знаю» это «не знаю», а не «свой» (правило из
+``scripts/dedupe_shared_communities.py``).
+
+**Главная оговорка про точность.** ``database.getCities`` отдаёт список **населённых
+пунктов с названиями**, одинаковыми в разных районах («Калинино» есть и в
+Малмыжском районе, и в Кунгурском). Поэтому место определяется **по точному
+``city_id``**, а не по названию: ``groups.getById`` отдаёт ``city.id``, и только
+тот элемент списка, у которого id совпал, считается ответом. Сверка по названию
+дала бы неверный район («Калинино» → Кунгурский район вместо Малмыжского) — такая
+ошибка выключила бы чужой, но правильный донор.
+
+**Что делает модуль.** Только считает и советует: возвращает вердикт
+(``own`` / ``foreign`` / ``unknown``) с названием настоящего района. Запись в БД —
+дело человека (или ``scripts/donor_triage.py --apply``).
+
+**Чего не делает.** Не пишет в БД, не ходит в сеть сам (VK-вызовы приходят
+готовым клиентом) и не решает за человека спорные случаи: «не знаю» остаётся
+«не знаю» и уходит владельцу отдельным списком.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from utils.post_utils import FOREIGN_SOURCE_NOTE
+
+logger = logging.getLogger(__name__)
+
+#: Вердикты разбора.
+VERDICT_OWN = "own"
+VERDICT_FOREIGN = "foreign"
+VERDICT_UNKNOWN = "unknown"
+
+#: Сколько живёт resolved-место в памяти процесса. Город и район меняются редко,
+#: а ``database.getCities`` стоит вызова — суточный кэш хватает запасом.
+PLACE_CACHE_TTL_SECONDS = 24 * 3600
+
+#: Сколько брать населённых пунктов за один поиск. Список «важных городов страны»
+#: длинный; нужны все одноимёнцы, иначе настоящий район может не попасть в выдачу.
+CITY_SEARCH_COUNT = 200
+
+
+@dataclass(frozen=True)
+class VKPlace:
+    """Где находится сообщество — по данным VK.
+
+    ``raion`` — район (``database.getCities`` → ``area``), ``oblast`` — область
+    (``region``). Пустые строки означают «не определено», а не «наш район».
+    """
+
+    city_id: int = 0
+    title: str = ""
+    raion: str = ""
+    oblast: str = ""
+    resolved: bool = False
+
+    @property
+    def known(self) -> bool:
+        """Место известно и указывает на конкретный район."""
+        return bool(self.resolved and self.raion)
+
+    def label(self) -> str:
+        """Человекочитаемая подпись места: «Вадский район, Нижегородская область»."""
+        parts = [p for p in (self.raion, self.oblast) if p]
+        return ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class GroupVerdict:
+    """Вердикт по одному дону: свой район / не его / не знаю."""
+
+    verdict: str
+    district: str = ""
+    reason: str = ""
+    place: VKPlace = field(default_factory=VKPlace)
+    evidence: str = ""
+
+    @property
+    def is_own(self) -> bool:
+        return self.verdict == VERDICT_OWN
+
+    @property
+    def is_foreign(self) -> bool:
+        return self.verdict == VERDICT_FOREIGN
+
+    @property
+    def is_unknown(self) -> bool:
+        return self.verdict == VERDICT_UNKNOWN
+
+
+def norm_place(value: Optional[str]) -> str:
+    """Привести название места к сравнимому виду.
+
+    «Опаринский район», «Опаринского района» и «Опарино» — разные строки, но
+    одно место. Сравнение идёт по **основе** слова (первые четыре буквы), как в
+    ``modules/donor_triage.py``: падеж не должен ломать совпадение.
+    """
+    import re
+
+    text = (value or "").strip().lower().replace("ё", "е")
+    text = re.sub(r"[^0-9a-zа-я]+", " ", text)
+    return " ".join(text.split())
+
+
+def place_key(value: Optional[str]) -> str:
+    """Ключ места для сравнения: основы значимых слов.
+
+    «Опаринский район» → «опари», «Малмыжский район» → «малмы»,
+    «Опарино» → «опари». Район и область сравниваются отдельно: место — это
+    пара (район, область), а не одна строка.
+    """
+    words = [
+        w for w in norm_place(value).split() if w not in ("район", "города", "округ", "область")
+    ]
+    if not words:
+        return ""
+    return "".join(sorted(w[:4] for w in words))
+
+
+def district_keys(value: Optional[str]) -> Tuple[str, str]:
+    """Ключи (район, область) из строки места.
+
+    Вход может быть одной строкой «Вадский район, Нижегородская область» или
+    отдельными полями — результат один.
+    """
+    text = norm_place(value)
+    if not text:
+        return ("", "")
+    parts = [p for p in text.replace(" ", ",").split(",") if p]
+    if len(parts) == 1:
+        return (place_key(parts[0]), "")
+    return (place_key(parts[0]), place_key(parts[1]))
+
+
+# ---------------------------------------------------------------------------
+# Резолв места по VK
+# ---------------------------------------------------------------------------
+
+_PLACE_CACHE: Dict[int, Tuple[float, VKPlace]] = {}
+_PLACE_LOCK = threading.Lock()
+
+
+def reset_cache() -> None:
+    """Сбросить кэш мест (тесты и ручная диагностика)."""
+    with _PLACE_LOCK:
+        _PLACE_CACHE.clear()
+
+
+def _cache_get(city_id: int, now: float) -> Optional[VKPlace]:
+    with _PLACE_LOCK:
+        item = _PLACE_CACHE.get(int(city_id))
+    if not item:
+        return None
+    saved_at, place = item
+    if now - saved_at > PLACE_CACHE_TTL_SECONDS:
+        return None
+    return place
+
+
+def _cache_put(city_id: int, place: VKPlace, now: float) -> None:
+    with _PLACE_LOCK:
+        _PLACE_CACHE[int(city_id)] = (now, place)
+
+
+def _payload(response: Any) -> Any:
+    """Достать полезную часть ответа VK.
+
+    ``VKClient.api_call`` отдаёт **разобранный** ответ: для ``groups.getById`` и
+    ``database.getCities`` это список, а не словарь с ключом ``response``. Но
+    вызывающий может передать и голый ``requests``-ответ — тогда полезная часть
+    лежит в ``response``. Обе формы принимаются, чтобы модуль не зависел от
+    одного клиента.
+    """
+    if isinstance(response, dict):
+        inner = response.get("response")
+        if inner is not None:
+            return inner
+        return response
+    return response
+
+
+def _payload_rows(response: Any) -> List[Dict[str, Any]]:
+    """Список словарей из ответа VK (пустой список вместо ошибки разбора)."""
+    payload = _payload(response)
+    if isinstance(payload, dict):
+        payload = payload.get("items") or []
+    if not isinstance(payload, list):
+        return []
+    return [row for row in payload if isinstance(row, dict)]
+
+
+def resolve_place(
+    api_call: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    city_id: int,
+    city_title: str = "",
+    *,
+    now: Optional[float] = None,
+) -> VKPlace:
+    """Определить район и область по ``city_id`` сообщества.
+
+    **Почему по id, а не по названию.** ``database.getCities`` отдаёт список
+    одноимённых населённых пунктов («Калинино» — и Малмыжский, и Кунгурский
+    район). Настоящий ответ — только элемент с тем же ``id``, что и у города
+    сообщества.
+
+    Отказ VK или отсутствие города — не ошибка: возвращается «неизвестное место»,
+    и решение уходит человеку (fail-open в сторону «не знаю»).
+    """
+    now = time.time() if now is None else now
+    city_id = int(city_id or 0)
+    title = " ".join((city_title or "").split())
+    if not city_id:
+        return VKPlace(city_id=0, title=title)
+
+    cached = _cache_get(city_id, now)
+    if cached is not None:
+        return cached
+
+    place = VKPlace(city_id=city_id, title=title)
+    if not title:
+        _cache_put(city_id, place, now)
+        return place
+
+    try:
+        response = api_call(
+            "database.getCities",
+            {"country_id": "1", "q": title, "count": CITY_SEARCH_COUNT},
+        )
+    except Exception as exc:  # noqa: BLE001 — без VK решение не принимаем
+        logger.warning("database.getCities не удался для %r: %s", title, exc)
+        _cache_put(city_id, place, now)
+        return place
+
+    rows = _payload_rows(response)
+    for row in rows:
+        try:
+            row_id = int(row.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if row_id != city_id:
+            continue
+        place = VKPlace(
+            city_id=city_id,
+            title=str(row.get("title") or title),
+            raion=str(row.get("area") or ""),
+            oblast=str(row.get("region") or ""),
+            resolved=True,
+        )
+        break
+    _cache_put(city_id, place, now)
+    return place
+
+
+def group_place(
+    api_call: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+    group_info: Dict[str, Any],
+    *,
+    now: Optional[float] = None,
+) -> VKPlace:
+    """Место сообщества по данным ``groups.getById`` (``fields=city``)."""
+    city = (group_info or {}).get("city") or {}
+    try:
+        city_id = int(city.get("id") or 0)
+    except (TypeError, ValueError):
+        city_id = 0
+    return resolve_place(
+        api_call,
+        city_id,
+        str(city.get("title") or ""),
+        now=now,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Вердикт
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class RegionDistrict:
+    """Наш район: как он называется в VK и какие у него населённые пункты."""
+
+    code: str
+    name: str
+    raion: str = ""
+    oblast: str = ""
+    localities: List[str] = field(default_factory=list)
+
+    @property
+    def raion_key(self) -> str:
+        return place_key(self.raion)
+
+    @property
+    def oblast_key(self) -> str:
+        return place_key(self.oblast)
+
+
+def region_district(
+    code: str,
+    name: str,
+    *,
+    raion: str = "",
+    oblast: str = "",
+    localities: Optional[Iterable[str]] = None,
+) -> RegionDistrict:
+    """Собрать описание нашего района для сравнения."""
+    return RegionDistrict(
+        code=code,
+        name=name,
+        raion=raion,
+        oblast=oblast,
+        localities=[str(x) for x in (localities or [])],
+    )
+
+
+def _mentions_region(text: str, index: Any) -> List[int]:
+    """Какие регионы упомянуты в тексте (по локалитетам и названиям регионов).
+
+    Переиспользует ``modules.donor_triage.LocalityIndex`` — одна копия правила
+    сопоставления на проект, а не две.
+    """
+    if index is None:
+        return []
+    try:
+        mentioned = index.regions_mentioned(text)
+    except Exception:  # noqa: BLE001 — разбор не должен ронять разбор
+        logger.debug("regions_mentioned не удался", exc_info=True)
+        return []
+    return sorted(int(rid) for rid in mentioned)
+
+
+def district_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
+    """Маркеры района по его названию: region_id → список маркеров.
+
+    Маркер — начало названия района: «ОПАРИНО - ИНФО» → «опари»,
+    «МАЛМЫЖ - ИНФО» → «малмы», «УРЖУМ - ИНФО» → «уржум». Правило — то же, что в
+    ``modules.donor_triage.district_markers``: общий префикс переживает падеж
+    («Опаринского района» → «опари»).
+
+    **Зачем маркеры, а не все локалитеты.** Названия деревень совпадают в разных
+    районах («Константиновка» есть и в Малмыжском, и в Альметьевском, и в
+    Мамадышском). Совпадение по названию деревни **не доказывает**, что группа
+    чужая: это может быть одноимённая деревня. Маркер района такого риска не
+    несёт — «Арский» в названии группы означает Арский район.
+
+    **Только районы (``kind='raion'``).** Область и страна — не «чужой район»:
+    группа «…Кировская область» — материал на всю область, и объявлять её
+    чужой другому району области нельзя.
+    """
+    from modules.donor_triage import district_markers
+
+    out: Dict[int, List[str]] = {}
+    for region_id, region in regions.items():
+        kind = str(getattr(region, "kind", "") or "raion")
+        if kind != "raion":
+            continue
+        out[int(region_id)] = list(district_markers(str(getattr(region, "name", "") or "")))
+    return out
+
+
+def area_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
+    """Маркеры областей и стран: region_id → список маркеров.
+
+    Нужны, чтобы отличить «материал на весь регион/область» от «чужого района»:
+    название «…Кировская область» содержит маркер «Киров», и без этой проверки
+    областная группа выглядела бы «группой чужого района».
+    """
+    from modules.donor_triage import district_markers
+
+    out: Dict[int, List[str]] = {}
+    for region_id, region in regions.items():
+        kind = str(getattr(region, "kind", "") or "raion")
+        if kind not in ("oblast", "strana"):
+            continue
+        out[int(region_id)] = list(district_markers(str(getattr(region, "name", "") or "")))
+    return out
+
+
+def mentions_district_marker(
+    text: str,
+    markers_by_region: Dict[int, List[str]],
+) -> List[int]:
+    """Какие районы названы в тексте **по маркеру района**."""
+    import re
+
+    words = re.split(r"[^0-9a-zа-я]+", (text or "").lower().replace("ё", "е"))
+    stems = {w[:5] for w in words if len(w) >= 4}
+    if not stems:
+        return []
+    found: List[int] = []
+    for region_id, markers in (markers_by_region or {}).items():
+        if any(marker in stems for marker in markers):
+            found.append(int(region_id))
+    return sorted(found)
+
+
+def mark_foreign_source(name: str, note: str) -> str:
+    """Дописать пометку «не из нашего района» к имени источника.
+
+    Имя источника — это то, что попадёт в подпись «Рассказали в <название>».
+    Пометка идёт **в ту же строку**: разборщик фактчека берёт название до
+    конца строки, и отдельная строка-пометка стала бы пересказом следующего
+    пункта сборника.
+
+    Пустое имя — пустая строка: подписи «Рассказали в» без названия читать
+    хуже, чем отсутствие подписи.
+    """
+    label = " ".join((name or "").split())
+    tail = " ".join((note or "").split())
+    if not label or not tail:
+        return label
+    return "%s — %s" % (label, tail)
+
+
+def classify_group(
+    place: VKPlace,
+    *,
+    own: RegionDistrict,
+    own_region_id: int,
+    region_ids_by_code: Optional[Dict[str, int]] = None,
+    locality_index: Any = None,
+    group_name: str = "",
+    group_description: str = "",
+    district_markers: Optional[Dict[int, List[str]]] = None,
+    area_markers: Optional[Dict[int, List[str]]] = None,
+) -> GroupVerdict:
+    """Вердикт по одному донору: свой район / не его / не знаю.
+
+    Порядок правил (по убыванию уверенности):
+
+    1. **Город известен и район совпал с нашим** → ``own``.
+    2. **Город известен, а район другой** → ``foreign``: называем настоящий
+       район. Область сверяется отдельно: «Малмыжский район» в Кировской
+       области и «Малмыжский район» в Татарстане — разные места.
+    3. **Город неизвестен** → сверка по **названию** группы: назван ровно
+       один наш район → ``own``; назван ровно один чужой → ``foreign``; названо
+       несколько или ни одного → ``unknown`` («не знаю» ≠ «свой»).
+
+    **Почему по названию, а не по описанию.** Описание VK-сообщества часто
+    перечисляет состав района целиком («…в состав администрации входят: …»), и
+    там встречаются чужие районы. Такое описание объявляло бы группу «чужой» по
+    одному упоминанию — то есть выключали бы правильных доноров. Поэтому
+    описание умеет только **односторонне повышать** вердикт: если в описании
+    назван ровно один район и это наш — вердикт ``own``. Обратного хода
+    («описание назвало чужой район → выключить») нет: цена ошибки здесь выше
+    цены недосмотра.
+    """
+    region_ids_by_code = region_ids_by_code or {}
+
+    # Группа, название которой называет маркеры **нескольких** районов (в том
+    # числе нашего), — честно многорайонная («Объявления Свеча, Лебяжье,
+    # Даровской»): вердикт по одному городу ничего о ней не значит, и решение —
+    # за человеком. Правило из P236: общий донор должен стоять в нескольких
+    # районах, иначе он выглядел бы «чужим» в каждом из них.
+    marker_hits_all = mentions_district_marker(group_name, district_markers or {})
+    multi_district = (
+        bool(marker_hits_all) and own_region_id in marker_hits_all and len(marker_hits_all) > 1
+    )
+
+    if place.known:
+        raion_key = place_key(place.raion)
+        own_key = own.raion_key
+        if own_key and raion_key == own_key:
+            same_oblast = (
+                not own.oblast_key
+                or not place_key(place.oblast)
+                or (place_key(place.oblast) == own.oblast_key)
+            )
+            if same_oblast:
+                return GroupVerdict(
+                    verdict=VERDICT_OWN,
+                    district=place.raion,
+                    reason="город группы — %s (%s)" % (place.title, place.raion),
+                    place=place,
+                    evidence="city",
+                )
+            return GroupVerdict(
+                verdict=VERDICT_FOREIGN,
+                district="%s, %s" % (place.raion, place.oblast),
+                reason="город группы — %s (%s), а наш район — %s (%s)"
+                % (place.title, place.raion, own.raion or own.name, own.oblast),
+                place=place,
+                evidence="city",
+            )
+        if own_key:
+            if multi_district:
+                others_codes = sorted(
+                    code
+                    for code, rid in region_ids_by_code.items()
+                    if rid in marker_hits_all and rid != own_region_id
+                )
+                return GroupVerdict(
+                    verdict=VERDICT_UNKNOWN,
+                    district=", ".join(others_codes),
+                    reason=(
+                        "название называет несколько районов (%s) — группа многорайонная, "
+                        "решение за человеком" % ", ".join(others_codes)
+                    ),
+                    place=place,
+                    evidence="name",
+                )
+            return GroupVerdict(
+                verdict=VERDICT_FOREIGN,
+                district=place.label(),
+                reason="город группы — %s (%s); наш район — %s"
+                % (place.title, place.raion, own.raion or own.name),
+                place=place,
+                evidence="city",
+            )
+
+    # --- город неизвестен: сверка по названию группы ------------------------
+    mentioned = _mentions_region(group_name, locality_index)
+    if own_region_id in mentioned:
+        return GroupVerdict(
+            verdict=VERDICT_OWN,
+            district=own.raion or own.name,
+            reason="название группы называет наш район; город группы неизвестен",
+            place=place,
+            evidence="name",
+        )
+    # «Чужой» по названию — только маркер района, и только один.
+    # Группа, называющая область целиком («…Кировская область»), — материал на
+    # всю область, а не «чужой район»: маркер «Киров» нашёлся бы в названии
+    # области, и вердикт «чужой» был бы неверным.
+    area_hits = mentions_district_marker(group_name, area_markers or {})
+    marker_hits = [rid for rid in marker_hits_all if rid != own_region_id]
+    if marker_hits and not area_hits and own_region_id not in mentioned:
+        others_codes = sorted(
+            code for code, rid in region_ids_by_code.items() if rid in marker_hits
+        )
+        return GroupVerdict(
+            verdict=VERDICT_FOREIGN,
+            district=", ".join(others_codes),
+            reason="название группы называет маркер чужого района (%s); город группы неизвестен"
+            % ", ".join(others_codes),
+            place=place,
+            evidence="name",
+        )
+
+    # --- описание умеет только повысить вердикт до «свой» -------------------
+    desc_mentioned = _mentions_region(group_description, locality_index)
+    desc_others = [rid for rid in desc_mentioned if rid != own_region_id]
+    if own_region_id in desc_mentioned and not desc_others:
+        return GroupVerdict(
+            verdict=VERDICT_OWN,
+            district=own.raion or own.name,
+            reason="описание группы называет ровно наш район; город группы неизвестен",
+            place=place,
+            evidence="description",
+        )
+
+    return GroupVerdict(
+        verdict=VERDICT_UNKNOWN,
+        district="",
+        reason=(
+            "город группы неизвестен, а название не называет ровно один район — "
+            "решение за человеком"
+        ),
+        place=place,
+        evidence="name",
+    )
+
+
+__all__ = [
+    "VERDICT_OWN",
+    "VERDICT_FOREIGN",
+    "VERDICT_UNKNOWN",
+    "VKPlace",
+    "GroupVerdict",
+    "RegionDistrict",
+    "region_district",
+    "resolve_place",
+    "group_place",
+    "classify_group",
+    "place_key",
+    "norm_place",
+    "district_keys",
+    "reset_cache",
+    "load_region_districts",
+    "audit_region_donors",
+]
+
+
+# ---------------------------------------------------------------------------
+# Сервисная часть: работа с БД и VK
+# ---------------------------------------------------------------------------
+
+
+async def load_region_districts(
+    session: Any,
+    api_call: Callable[[str, Dict[str, Any]], Dict[str, Any]],
+) -> Dict[str, RegionDistrict]:
+    """Наши районы и их «район + область» по VK — из городов главных групп.
+
+    Город главной группы региона — это адрес самого региона, а значит и его
+    района в терминах VK. Отсюда берётся эталон «наш район = …»: без него
+    сравнивать не с чем, а таблица районов в проекте хранит коды (``oparino``),
+    а не названия районов.
+
+    Район без главной группы или с неизвестным городом остаётся с пустым
+    ``raion``: такой регион сравнивается только по названию группы.
+    """
+    from sqlalchemy import select
+
+    from database.models import Region
+    from database.models_extended import RegionConfig
+
+    regions = list((await session.execute(select(Region))).scalars().all())
+    configs = {
+        str(c.region_code): c for c in (await session.execute(select(RegionConfig))).scalars().all()
+    }
+
+    main_ids = sorted({abs(int(r.vk_group_id)) for r in regions if r.vk_group_id})
+    city_by_group: Dict[int, Tuple[int, str]] = {}
+    if main_ids and api_call is not None:
+        try:
+            infos = await asyncio.to_thread(
+                api_call,
+                "groups.getById",
+                {"group_ids": ",".join(str(i) for i in main_ids), "fields": "city"},
+            )
+            rows = _payload_rows(infos)
+            for row in rows:
+                city = row.get("city") or {}
+                try:
+                    gid = abs(int(row.get("id") or 0))
+                    cid = int(city.get("id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if gid:
+                    city_by_group[gid] = (cid, str(city.get("title") or ""))
+        except Exception as exc:  # noqa: BLE001 — без VK сравнение будет по названию
+            logger.warning("groups.getById (города регионов) не удался: %s", exc)
+
+    out: Dict[str, RegionDistrict] = {}
+    for region in regions:
+        code = str(region.code)
+        localities = list(getattr(configs.get(code), "localities", None) or [])
+        raion = ""
+        oblast = ""
+        if region.vk_group_id:
+            gid = abs(int(region.vk_group_id))
+            cid, title = city_by_group.get(gid, (0, ""))
+            if cid:
+                place = await asyncio.to_thread(resolve_place, api_call, cid, title)
+                raion = place.raion
+                oblast = place.oblast
+        out[code] = region_district(
+            code,
+            str(region.name or ""),
+            raion=raion,
+            oblast=oblast,
+            localities=localities,
+        )
+    return out
+
+
+async def audit_region_donors(
+    session: Any,
+    api_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]],
+    region_codes: Sequence[str],
+    *,
+    only_active: bool = True,
+) -> Dict[str, Any]:
+    """Разбор доноров указанных районов: вердикт по каждому.
+
+    Возвращает ``{"regions": {code: {...}}, "errors": [...]}``. Модуль **ничего не
+    пишет**: решение по выключению принимает человек (или
+    ``scripts/donor_triage.py --apply``).
+    """
+    from sqlalchemy import select
+
+    from database.models import Community, Region
+    from modules.donor_triage import build_locality_index
+
+    regions = {int(r.id): r for r in (await session.execute(select(Region))).scalars().all()}
+    by_code = {str(r.code): r for r in regions.values()}
+    region_ids_by_code = {code: int(r.id) for code, r in by_code.items()}
+
+    stmt = select(Community)
+    if only_active:
+        stmt = stmt.where(Community.is_active.is_(True))
+    rows = list((await session.execute(stmt)).scalars().all())
+
+    districts = await load_region_districts(session, api_call)
+    locality_index = build_locality_index(regions, await _region_configs(session))
+    markers = district_marker_index(regions)
+    area_markers = area_marker_index(regions)
+
+    # VK-данные групп: city + description одним батчем на все регионы разом.
+    wanted = sorted(
+        {
+            abs(int(c.vk_id or 0))
+            for c in rows
+            if int(c.region_id) in {region_ids_by_code.get(code, -1) for code in region_codes}
+        }
+    )
+    group_infos: Dict[int, Dict[str, Any]] = {}
+    if wanted and api_call is not None:
+        for start in range(0, len(wanted), 150):
+            chunk = wanted[start : start + 150]
+            try:
+                response = await asyncio.to_thread(
+                    api_call,
+                    "groups.getById",
+                    {"group_ids": ",".join(str(i) for i in chunk), "fields": "city,description"},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("groups.getById не удался: %s", exc)
+                continue
+            items = _payload_rows(response)
+            for item in items:
+                try:
+                    gid = abs(int(item.get("id") or 0))
+                except (TypeError, ValueError):
+                    continue
+                if gid:
+                    group_infos[gid] = item
+
+    out: Dict[str, Any] = {"regions": {}, "errors": []}
+    for code in region_codes:
+        region = by_code.get(code)
+        if region is None:
+            out["errors"].append("регион %r не найден" % code)
+            continue
+        own = districts.get(code) or region_district(code, str(region.name or ""))
+        entries: List[Dict[str, Any]] = []
+        for row in rows:
+            if int(row.region_id) != int(region.id):
+                continue
+            gid = abs(int(row.vk_id or 0))
+            info = group_infos.get(gid, {})
+            place = await asyncio.to_thread(group_place, api_call, info) if info else VKPlace()
+            verdict = classify_group(
+                place,
+                own=own,
+                own_region_id=int(region.id),
+                region_ids_by_code=region_ids_by_code,
+                locality_index=locality_index,
+                group_name=str(row.name or ""),
+                group_description=str(info.get("description") or ""),
+                district_markers=markers,
+                area_markers=area_markers,
+            )
+            entries.append(
+                {
+                    "row_id": int(row.id),
+                    "vk_id": gid,
+                    "name": str(row.name or ""),
+                    "category": str(row.category or ""),
+                    "is_active": bool(row.is_active),
+                    "verdict": verdict.verdict,
+                    "district": verdict.district,
+                    "reason": verdict.reason,
+                    "evidence": verdict.evidence,
+                    "city": place.title,
+                    "city_raion": place.raion,
+                    "city_oblast": place.oblast,
+                    "is_own_main": abs(int(region.vk_group_id or 0)) == gid,
+                }
+            )
+        entries.sort(key=lambda e: (e["category"], e["row_id"]))
+        out["regions"][code] = {
+            "region_name": str(region.name or ""),
+            "own_raion": own.raion,
+            "own_oblast": own.oblast,
+            "localities": own.localities,
+            "entries": entries,
+            "counts": {
+                "own": sum(1 for e in entries if e["verdict"] == VERDICT_OWN),
+                "foreign": sum(1 for e in entries if e["verdict"] == VERDICT_FOREIGN),
+                "unknown": sum(1 for e in entries if e["verdict"] == VERDICT_UNKNOWN),
+            },
+        }
+    return out
+
+
+async def classify_candidates(
+    session: Any,
+    api_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]],
+    region_code: str,
+    candidates: Sequence[Dict[str, Any]],
+) -> Dict[int, GroupVerdict]:
+    """Вердикт по кандидатам в засев (ещё не заведённым в пул).
+
+    ``candidates`` — список ``{"vk_id": int, "name": str}``. Возвращает словарь
+    ``{abs(vk_id): GroupVerdict}``. Кандидат, которого нет в ответе VK, в словаре
+    не появляется: его нечем судить (значит — «не знаю», и засев не должен его
+    молча пропустить).
+    """
+    from sqlalchemy import select
+
+    from database.models import Region
+    from modules.donor_triage import build_locality_index
+
+    region = (
+        (await session.execute(select(Region).where(Region.code == region_code))).scalars().first()
+    )
+    if region is None:
+        return {}
+
+    regions = {int(r.id): r for r in (await session.execute(select(Region))).scalars().all()}
+    region_ids_by_code = {str(r.code): int(r.id) for r in regions.values()}
+    districts = await load_region_districts(session, api_call)
+    locality_index = build_locality_index(regions, await _region_configs(session))
+    markers = district_marker_index(regions)
+    area_markers = area_marker_index(regions)
+    own = districts.get(region_code) or region_district(region_code, str(region.name or ""))
+
+    wanted = sorted({abs(int(c.get("vk_id") or 0)) for c in candidates if c.get("vk_id")})
+    group_infos: Dict[int, Dict[str, Any]] = {}
+    if wanted and api_call is not None:
+        for start in range(0, len(wanted), 150):
+            chunk = wanted[start : start + 150]
+            try:
+                response = await asyncio.to_thread(
+                    api_call,
+                    "groups.getById",
+                    {"group_ids": ",".join(str(i) for i in chunk), "fields": "city,description"},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("groups.getById не удался: %s", exc)
+                continue
+            for item in _payload_rows(response):
+                try:
+                    gid = abs(int(item.get("id") or 0))
+                except (TypeError, ValueError):
+                    continue
+                if gid:
+                    group_infos[gid] = item
+
+    names = {abs(int(c.get("vk_id") or 0)): str(c.get("name") or "") for c in candidates}
+
+    out: Dict[int, GroupVerdict] = {}
+    for gid, info in group_infos.items():
+        place = await asyncio.to_thread(group_place, api_call, info)
+        out[gid] = classify_group(
+            place,
+            own=own,
+            own_region_id=int(region.id),
+            region_ids_by_code=region_ids_by_code,
+            locality_index=locality_index,
+            group_name=names.get(gid, "") or str(info.get("name") or ""),
+            group_description=str(info.get("description") or ""),
+            district_markers=markers,
+            area_markers=area_markers,
+        )
+    return out
+
+
+async def annotate_outside_sources(
+    session: Any,
+    api_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]],
+    region_code: str,
+    owner_ids: Sequence[int],
+    names: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Пометки «не из нашего района» для источников публикации.
+
+    Возвращает ``{ключ источника: пометка}`` — ключи те же, что у ``group_names``
+    в волне (``str(abs(owner_id))``). Источник, чей район известен и отличается от
+    нашего, получает пометку **всегда**: иначе материал из чужого района
+    выглядит в ленте как местный (жалоба владельца 28.11).
+
+    Пометку получают только те, чей район известен и чужой. «Не знаю» — не
+    повод написать «не из нашего района»: это было бы враньё читателю.
+    """
+    names = names or {}
+    if api_call is None:
+        return {}
+
+    from sqlalchemy import select
+
+    from database.models import Region
+    from modules.donor_triage import build_locality_index
+
+    region = (
+        (await session.execute(select(Region).where(Region.code == region_code))).scalars().first()
+    )
+    if region is None:
+        return {}
+
+    regions = {int(r.id): r for r in (await session.execute(select(Region))).scalars().all()}
+    region_ids_by_code = {str(r.code): int(r.id) for r in regions.values()}
+    districts = await load_region_districts(session, api_call)
+    locality_index = build_locality_index(regions, await _region_configs(session))
+    markers = district_marker_index(regions)
+    area_markers = area_marker_index(regions)
+    own = districts.get(region_code) or region_district(region_code, str(region.name or ""))
+
+    wanted = sorted({abs(int(gid)) for gid in owner_ids if gid})
+    if not wanted:
+        return {}
+
+    infos: Dict[int, Dict[str, Any]] = {}
+    for start in range(0, len(wanted), 150):
+        chunk = wanted[start : start + 150]
+        try:
+            response = await asyncio.to_thread(
+                api_call,
+                "groups.getById",
+                {"group_ids": ",".join(str(i) for i in chunk), "fields": "city,description"},
+            )
+        except Exception as exc:  # noqa: BLE001 — без VK пометок не будет
+            logger.warning("groups.getById (пометки источника) не удался: %s", exc)
+            continue
+        for item in _payload_rows(response):
+            try:
+                gid = abs(int(item.get("id") or 0))
+            except (TypeError, ValueError):
+                continue
+            if gid:
+                infos[gid] = item
+
+    out: Dict[str, str] = {}
+    for gid, info in infos.items():
+        place = await asyncio.to_thread(group_place, api_call, info)
+        verdict = classify_group(
+            place,
+            own=own,
+            own_region_id=int(region.id),
+            region_ids_by_code=region_ids_by_code,
+            locality_index=locality_index,
+            group_name=str(names.get(str(gid)) or info.get("name") or ""),
+            group_description=str(info.get("description") or ""),
+            district_markers=markers,
+            area_markers=area_markers,
+        )
+        if verdict.is_foreign:
+            note = FOREIGN_SOURCE_NOTE
+            if verdict.district:
+                note = "%s (%s)" % (note, verdict.district)
+            out[str(gid)] = note
+    return out
+
+
+async def _region_configs(session: Any) -> Dict[str, Any]:
+    from sqlalchemy import select
+
+    from database.models_extended import RegionConfig
+
+    return {
+        str(c.region_code): c for c in (await session.execute(select(RegionConfig))).scalars().all()
+    }
