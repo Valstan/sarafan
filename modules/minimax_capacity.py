@@ -218,6 +218,53 @@ def _mem_available_from_psutil() -> Optional[int]:
     return int(available // (1024 * 1024))
 
 
+def _mem_commit_headroom_mb() -> Optional[int]:
+    """Запас коммита Windows: сколько система ещё может закоммитить, МБ.
+
+    ``GlobalMemoryStatusEx.ullAvailPageFile`` — «лимит коммита минус занятый
+    коммит». Это величина, которой на Windows ограничена **выдача памяти**:
+    свободная RAM может быть нулевой, а выделение ещё пройдёт за счёт файла
+    подкачки. Значит, спрашивать «хватит ли памяти» на Windows надо именно
+    эту величину, а не «сколько RAM свободно».
+
+    **Почему это важно для гарда.** На стенде 29.11 20:51 гард отказал
+    движку («доступно 76 МБ, порог 384 МБ») при **запасе коммита 13,9 ГБ** из
+    лимита 38,9 ГБ — то есть отказ был ложным, а отказ движка уходит в
+    **платный** DeepSeek (ADR-0015). Свободная RAM на Windows скачет (76 МБ →
+    2,9 ГБ за минуты), и мерить по ней регулятор ёмкости — значит ловить
+    выделение, которого не будет.
+
+    Linux такой величины не имеет (там предел — RAM и swap, и на боксе swap
+    был 0) — там остаётся ``MemAvailable`` без изменений.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+        if not ok or not status.ullAvailPageFile:
+            return None
+        return int(status.ullAvailPageFile // (1024 * 1024))
+    except Exception:  # noqa: BLE001 — замер не должен ронять регулятор
+        return None
+
+
 def mem_available_mb() -> Optional[int]:
     """Сколько памяти хоста доступно под новые выделения, МБ.
 
@@ -225,16 +272,25 @@ def mem_available_mb() -> Optional[int]:
 
     1. ``/proc/meminfo`` (``MemAvailable``) — Linux: величина, которой оперирует
        ядро. Значение не меняется — на боксе от неё считались замеры.
-    2. ``psutil`` (``virtual_memory().available``) — Windows и прочие платформы:
-       тот же смысл, та же единица.
-    3. ``None`` — определить не удалось.
+    2. **Запас коммита** (``GlobalMemoryStatusEx.ullAvailPageFile``) — Windows:
+       величина, которой ограничена выдача памяти (лимит коммита минус занятый
+       коммит). На стенде это единственно верная мера: свободная RAM скачет
+       (76 МБ → 2,9 ГБ за минуты) и не отражает того, сможет ли система выделить
+       память вообще (см. `_mem_commit_headroom_mb`).
+    3. ``psutil`` (``virtual_memory().available``) — прочие платформы и запасной
+       источник на Windows, если запас коммита снять не удалось.
+    4. ``None`` — определить не удалось.
 
     ``None`` означает «проверки памяти нет»: вызов идёт как раньше (fail-open).
     **Молчаливый ``None`` — поломка защиты, а не её отсутствие:** до 26.11
     Windows шёл именно сюда, и порог ``MINIMAX_MIN_AVAILABLE_MB`` на локальном
     стенде не действовал вовсе, хотя слот в Redis работал (см. P250).
     """
-    for probe in (_mem_available_from_proc, _mem_available_from_psutil):
+    for probe in (
+        _mem_available_from_proc,
+        _mem_commit_headroom_mb,
+        _mem_available_from_psutil,
+    ):
         value = probe()
         if value is not None:
             return value
