@@ -64,3 +64,40 @@ def test_confirmed_ids_empty_input_returns_empty_set_without_vk():
     """Пустой вход id → пустое множество, VK не трогаем (возврат set, не None)."""
     assert seed._confirmed_community_ids([]) == set()
     assert seed._confirmed_community_ids([0, 0]) == set()
+
+
+# ---------------------------------------------------------------------------
+# Гейт «свой район или не его» (P229)
+# ---------------------------------------------------------------------------
+
+
+class _Verdict:
+    """Заглушка вердикта разбора (у настоящего — dataclass GroupVerdict)."""
+
+    def __init__(self, verdict: str):
+        self.verdict = verdict
+        self.is_foreign = verdict == "foreign"
+        self.is_unknown = verdict == "unknown"
+
+
+def test_partition_keeps_own_and_unknown_but_drops_foreign():
+    """Кандидат из чужого района в пул не попадает; «не знаю» — попадает."""
+    parsed = [_item(111), _item(222), _item(333)]
+    verdicts = {
+        111: _Verdict("own"),
+        222: _Verdict("foreign"),
+        333: _Verdict("unknown"),
+    }
+    keep, foreign, unknown = seed.partition_by_locality(parsed, verdicts)
+    assert [p["vk_abs"] for p in keep] == [111, 333]
+    assert [p["vk_abs"] for p in foreign] == [222]
+    assert [p["vk_abs"] for p in unknown] == [333]
+
+
+def test_partition_without_verdicts_keeps_everything():
+    """Разбора не было (нет VK-токена) → гейт молчит, засев идёт как раньше."""
+    parsed = [_item(111), _item(222)]
+    keep, foreign, unknown = seed.partition_by_locality(parsed, {})
+    assert [p["vk_abs"] for p in keep] == [111, 222]
+    assert foreign == []
+    assert unknown == []

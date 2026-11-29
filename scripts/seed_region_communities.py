@@ -86,7 +86,81 @@ def _split_by_community_confirmation(
     return keep, dropped
 
 
-async def _run(region_code: str, path: str, dry_run: bool, validate: bool = True) -> int:
+def partition_by_locality(
+    parsed: List[Dict[str, Any]],
+    verdicts: Dict[int, Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Разделить кандидатов на (заводимые, чужие, не-знаем) по вердиктам разбора.
+
+    Чистая функция — её и проверяют тесты. «Чужие» (вердикт «не его») в пул
+    района не попадают: правило «свой район или не его» (P229). «Не знаю»
+    (город сообщества неизвестен) — **не** чужие: такие кандидаты заводятся, но
+    попадают в отчёт на разбор глазами. Поэтому «заводимые» = свои + не-знаем.
+    """
+    keep: List[Dict[str, Any]] = []
+    foreign: List[Dict[str, Any]] = []
+    unknown: List[Dict[str, Any]] = []
+    for item in parsed:
+        verdict = verdicts.get(int(item.get("vk_abs") or 0))
+        if verdict is None:
+            keep.append(item)
+        elif getattr(verdict, "is_foreign", False):
+            foreign.append(item)
+        elif getattr(verdict, "is_unknown", False):
+            unknown.append(item)
+            keep.append(item)
+        else:
+            keep.append(item)
+    return keep, foreign, unknown
+
+
+async def _classify_candidates(
+    session: Any,
+    region_code: str,
+    parsed: List[Dict[str, Any]],
+) -> Dict[int, Any]:
+    """Вердикт «свой район / не его / не знаю» по кандидатам засева.
+
+    Обёртка над ``modules.region_locality.classify_candidates``: там — правило,
+    здесь — только VK-клиент и token. Без токена вердиктов нет: тогда засев
+    работает как раньше (без гейта), а в отчёт попадает строка о том, что
+    проверка не выполнена.
+    """
+    from modules.region_locality import classify_candidates
+
+    try:
+        from modules.vk_monitor.vk_client import VKClient
+        from modules.vk_token_router import pick_healthy_read_token
+
+        candidate = await pick_healthy_read_token(session)
+    except Exception as exc:  # noqa: BLE001 — без VK гейт не выполняем
+        print(
+            "  ! гейт «свой район или не его» пропущен (нет VK-токена): %s" % exc,
+            file=sys.stderr,
+        )
+        return {}
+    if not candidate:
+        print(
+            "  ! гейт «свой район или не его» пропущен (нет VK-токена)",
+            file=sys.stderr,
+        )
+        return {}
+
+    return await classify_candidates(
+        session,
+        VKClient(token=candidate.token).api_call,
+        region_code,
+        [{"vk_id": p["vk_abs"], "name": p["name"]} for p in parsed],
+    )
+
+
+async def _run(
+    region_code: str,
+    path: str,
+    dry_run: bool,
+    validate: bool = True,
+    allow_foreign: bool = False,
+) -> int:
     from sqlalchemy import select
 
     from database.connection import AsyncSessionLocal
@@ -138,6 +212,29 @@ async def _run(region_code: str, path: str, dry_run: bool, validate: bool = True
             print(f"FATAL: region {region_code!r} not found", file=sys.stderr)
             return 2
         rid = region.id
+
+        # 3. Гейт «свой район или не его» (P229). Кандидат из чужого района в
+        #    пул района молча не попадает: город сообщества сверяется с районом
+        #    региона. «Не знаю» (город неизвестен) — не «чужая»: такой кандидат
+        #    заводится, но попадает в отчёт на разбор глазами.
+        verdicts: Dict[int, Any] = {}
+        if not allow_foreign:
+            verdicts = await _classify_candidates(session, region_code, parsed)
+            keep, foreign, unknown = partition_by_locality(parsed, verdicts)
+            for p in foreign:
+                verdict = verdicts[p["vk_abs"]]
+                print(
+                    "  ! ПРОПУЩЕН — группа не из нашего района: %s (vk_id=%d, город %s)"
+                    % (verdict.district or "?", p["vk_abs"], verdict.place.title or "?"),
+                    file=sys.stderr,
+                )
+            for p in unknown:
+                print(
+                    "  ~ требует разбора глазами (город группы неизвестен): vk_id=%d %r"
+                    % (p["vk_abs"], p["name"]),
+                    file=sys.stderr,
+                )
+            parsed = keep
 
         existing = await session.execute(
             select(Community.vk_id, Community.category).where(Community.region_id == rid)
@@ -191,9 +288,21 @@ def main() -> int:
         help="не проверять через VK, что каждый vk_id — сообщество (а не личный "
         "профиль). По умолчанию валидация включена (best-effort, нужен VK-токен).",
     )
+    ap.add_argument(
+        "--allow-foreign",
+        action="store_true",
+        help="завести даже группы из чужого района (гейт «свой район или не его» "
+        "выключен). По умолчанию такие кандидаты в пул не попадают.",
+    )
     args = ap.parse_args()
     return asyncio.run(
-        _run(args.region_code, args.file, args.dry_run, validate=not args.no_validate)
+        _run(
+            args.region_code,
+            args.file,
+            args.dry_run,
+            validate=not args.no_validate,
+            allow_foreign=args.allow_foreign,
+        )
     )
 
 

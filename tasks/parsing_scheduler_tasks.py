@@ -682,6 +682,38 @@ def parse_and_publish_theme(
             except Exception:  # pragma: no cover - подпись не валит волну
                 logger.debug("official source names failed", exc_info=True)
 
+            # Пометка «не из нашего района» (P229). Материал из чужого района
+            # обязан быть виден читателю как чужой — иначе он выглядит в ленте
+            # как местный (жалоба владельца 28.11: «Стрельский Дом культуры» из
+            # Вадского района в ленте Опаринского). Пометку получают только те
+            # источники, чей район известен и отличается от нашего: «не знаю» —
+            # не повод написать «не из нашего района». Отказ VK — волна идёт
+            # дальше (подпись не точка отказа).
+            try:
+                from modules.region_locality import annotate_outside_sources, mark_foreign_source
+
+                _wave_posts = (
+                    list(regular_posts)
+                    + ([headliner_post] if headliner_post else [])
+                    + list(mourning_posts or [])
+                )
+                _owner_ids = [
+                    int(p.get("owner_id", p.get("from_id", 0)) or 0)
+                    for p in _wave_posts
+                    if int(p.get("owner_id", p.get("from_id", 0)) or 0) != 0
+                ]
+                _notes = await annotate_outside_sources(
+                    session,
+                    vk_client.api_call,
+                    region_code,
+                    _owner_ids,
+                    group_names,
+                )
+                for _key, _note in _notes.items():
+                    group_names[_key] = mark_foreign_source(str(group_names.get(_key) or ""), _note)
+            except Exception:  # pragma: no cover - пометка не валит волну
+                logger.debug("outside source marks failed", exc_info=True)
+
             # Тег «по сути новости» от модели — один-два на сводку, от самых
             # сильных постов порядка публикации. Больше двух не берём: подпись
             # должна остаться короткой (правило 20.10).

@@ -266,6 +266,26 @@ async def _digest_for_region(
         return {"region": region.code, "skipped": f"candidates={len(posts)}"}
 
     names = await _source_names(session, list(posts) + list(photo_candidates))
+    # Пометка «не из нашего района» (P229) — и в сборнике: источник из чужого
+    # района должен быть виден читателю как чужой, а не выглядеть местным.
+    try:
+        from modules.region_locality import annotate_outside_sources, mark_foreign_source
+        from modules.vk_monitor.vk_client import VKClient
+        from modules.vk_token_router import pick_healthy_read_token
+
+        _cand = await pick_healthy_read_token(session)
+        if _cand:
+            _notes = await annotate_outside_sources(
+                session,
+                VKClient(token=_cand.token).api_call,
+                region.code,
+                [int(p.get("owner_id") or 0) for p in list(posts) + list(photo_candidates)],
+                names,
+            )
+            for _key, _note in _notes.items():
+                names[_key] = mark_foreign_source(str(names.get(_key) or ""), _note)
+    except Exception:  # pragma: no cover - пометка не валит сборник
+        logger.debug("daily digest: пометка «не из нашего района» не удалась", exc_info=True)
     theme_tags, local_hashtag = resolve_bulletin_hashtags(region_config, DIGEST_THEME, region)
     try:
         configured_max = int(getattr(region_config, "text_post_maxsize_simbols", 0) or 0)
