@@ -128,7 +128,7 @@ BASELINE_MAX_AGE = timedelta(hours=6)
 _TS_RE = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})")
 _REVOKED_RE = re.compile(r"Discarding revoked task:\s*(?P<task>tasks\.[A-Za-z0-9_.]+)")
 _SUCCEEDED_RE = re.compile(
-    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[[^\]]+\] succeeded in (?P<dur>[0-9.]+)s"
+    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[[^\]]+\] succeeded(?: in (?P<dur>[0-9.]+)s)?"
 )
 _PUBLISHED_RE = re.compile(r"daily digest: регион=\S+ опубликовано=True")
 _FANOUT_RE = re.compile(r"daily digest: веер — регионов=(\d+)")
@@ -636,8 +636,6 @@ def engine_calls(rows: List[Dict[str, Any]], label: str = "") -> Dict[str, Any]:
 def redis_snapshot(broker_url: str) -> Dict[str, Any]:
     """Хвост ``unacked``, очереди и состав хвоста по задачам."""
     from kombu import Connection
-
-    sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
     with Connection(broker_url) as conn:
         client = conn.default_channel.client
