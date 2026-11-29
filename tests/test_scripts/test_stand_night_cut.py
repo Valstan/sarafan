@@ -540,6 +540,42 @@ def test_budget_lines_are_human_readable() -> None:
     assert "место(а) публикации" in text
 
 
+def test_slot_budget_capacity_is_the_whole_night_not_the_elapsed_part() -> None:
+    """Ёмкость берётся от всей ночи, а спрос — от прошедшей её части.
+
+    Регрессия на живой ночи 29.11 (вердикт снят в 23:53): при ёмкости,
+    посчитанной по прошедшим 2,2 ч, ночь выглядела переполненной на 107 %
+    при фактических 32 %. Ночь живёт 21:40→05:00 — сравнивать надо с ней.
+    """
+    since = datetime(2026, 11, 29, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 11, 29, 23, 53, tzinfo=MSK)
+    night = (datetime(2026, 11, 29, 21, 40, tzinfo=MSK), datetime(2026, 11, 30, 5, 0, tzinfo=MSK))
+    lines = [
+        _line(
+            "2026-11-29 22:00:00,000",
+            "Task tasks.digest_tasks.publish_daily_digest_region[aaa] succeeded in 3000.0s: {}",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=since, until=until)
+    budget = snc.slot_budget(stats, since, until, slots=2, night_window=night)
+    assert budget["night_sec"] == 26400
+    assert budget["capacity_sec"] == 2 * 26400
+    assert budget["measured_sec"] < budget["night_sec"]
+    assert budget["load_pct"] == pytest.approx(100.0 * 3000.0 / (2 * 26400))
+    # «Мест публикации нужно» — от полной ночи, а не от прошедшей части.
+    assert budget["needed_slots"] == 1
+
+
+def test_night_bounds_belongs_to_previous_evening_after_midnight() -> None:
+    """Окно после полуночи принадлежит ночи предыдущего дня (21:40→05:00)."""
+    start, end = snc.night_bounds(datetime(2026, 11, 30, 2, 30, tzinfo=MSK))
+    assert start == datetime(2026, 11, 29, 21, 40, tzinfo=MSK)
+    assert end == datetime(2026, 11, 30, 5, 0, tzinfo=MSK)
+    start, end = snc.night_bounds(datetime(2026, 11, 29, 22, 10, tzinfo=MSK))
+    assert start == datetime(2026, 11, 29, 21, 40, tzinfo=MSK)
+    assert end == datetime(2026, 11, 30, 5, 0, tzinfo=MSK)
+
+
 def test_region_spread_reads_env_not_hardcoded_default(monkeypatch) -> None:
     """Окно готовности суда — из env, а не из жёсткой копии дефолта.
 
