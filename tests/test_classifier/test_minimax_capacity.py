@@ -157,17 +157,49 @@ def test_memory_probe_prefers_linux_meminfo(monkeypatch):
 def test_memory_probe_falls_back_to_psutil_without_proc(monkeypatch):
     """Windows: /proc нет — берём ту же величину из psutil, а не отдаём None."""
     monkeypatch.setattr(capacity, "_mem_available_from_proc", lambda: None)
+    monkeypatch.setattr(capacity, "_mem_commit_headroom_mb", lambda: None)
     monkeypatch.setattr(capacity, "_mem_available_from_psutil", lambda: 1637)
 
     assert capacity.mem_available_mb() == 1637
 
 
 def test_memory_probe_is_none_when_no_source_answers(monkeypatch):
-    """Ни /proc, ни psutil — определить нельзя: проверки нет (fail-open)."""
+    """Ни /proc, ни запас коммита, ни psutil — определить нельзя (fail-open)."""
     monkeypatch.setattr(capacity, "_mem_available_from_proc", lambda: None)
+    monkeypatch.setattr(capacity, "_mem_commit_headroom_mb", lambda: None)
     monkeypatch.setattr(capacity, "_mem_available_from_psutil", lambda: None)
 
     assert capacity.mem_available_mb() is None
+
+
+def test_memory_probe_prefers_commit_headroom_on_windows(monkeypatch):
+    """Windows: мерим запас коммита, а не свободную RAM.
+
+    Живой замер 29.11 20:51: гард отказал движку («доступно 76 МБ, порог
+    384 МБ») при **запасе коммита 13,9 ГБ** из лимита 38,9 ГБ. Свободная RAM на
+    Windows скачет (76 МБ → 2,9 ГБ за минуты) и не отвечает на вопрос «сможет ли
+    система выделить память»; запас коммита отвечает.
+    """
+    monkeypatch.setattr(capacity, "_mem_available_from_proc", lambda: None)
+    monkeypatch.setattr(capacity, "_mem_commit_headroom_mb", lambda: 14272)
+    monkeypatch.setattr(capacity, "_mem_available_from_psutil", lambda: 76)
+
+    assert capacity.mem_available_mb() == 14272
+
+
+def test_commit_headroom_probe_is_silent_off_windows(monkeypatch):
+    """Величины за��аса коммита у Linux нет — источник молчит, а не падает."""
+    monkeypatch.setattr(capacity.os, "name", "posix")
+
+    assert capacity._mem_commit_headroom_mb() is None
+
+
+def test_commit_headroom_probe_reads_windows_value(monkeypatch):
+    """На Windows источник отдаёт запас коммита в МБ."""
+    if capacity.os.name != "nt":
+        pytest.skip("запас коммита — величина Windows")
+    value = capacity._mem_commit_headroom_mb()
+    assert value is None or value >= 0
 
 
 def test_proc_probe_reads_mem_available(tmp_path):
