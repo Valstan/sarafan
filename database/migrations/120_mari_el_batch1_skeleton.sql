@@ -72,7 +72,7 @@ BEGIN;
 -- vk_group_id = NULL. ON CONFLICT (code) — повторное применение не трогает
 -- существующую запись.
 INSERT INTO regions (code, name, vk_group_id, kind, is_active, created_at, updated_at)
-VALUES ('mari_el_obl', 'МАРИЙ ЭЛ - ИНФО', NULL, 'oblast', FALSE, NOW(), NOW())
+VALUES ('mari_el_obl', 'МАРИЙ ЭЛ - ИНФО', NULL, 'oblast', FALSE, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc'))
 ON CONFLICT (code) DO UPDATE SET kind = 'oblast';
 
 -- Три района. Неактивны: публиковать некуда, группы нет.
