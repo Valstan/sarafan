@@ -75,7 +75,7 @@ HITL-классификация, автосводки, продажа рекла
 | Дедупликация | LIP и отпечатки медиа | `modules/deduplication/` |
 | Агрегация и кластеризация | сводки по темам и районам | `modules/aggregation/` |
 | Публикация | VK, Telegram, WordPress | `modules/publisher/` |
-| Планировщик слотов | время публикации, очередь, `expires` | `modules/scheduler/` |
+| Планировщик слотов | время публикации по вовлечённости (не очередь и не `expires` — их ведут `tasks/celery_app.py` и `config/celery_config.py`) | `modules/scheduler/` |
 | Уведомления | проверки, хранилище, Telegram-бот | `modules/notifications/` |
 | Celery-задачи и beat-расписания | фон: парсинг, публикация, радар, рассылка | `tasks/celery_app.py`, `tasks/` |
 | Web-слой: API и страницы | REST-роутеры и Jinja2-шаблоны | `web/api/`, `web/templates/` |

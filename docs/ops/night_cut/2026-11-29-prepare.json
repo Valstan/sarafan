@@ -1,0 +1,157 @@
+{
+  "generated_at": "2026-11-29T19:41:17.687582+03:00",
+  "night": "2026-11-29",
+  "mode": "prepare",
+  "ready_at": "2026-11-29T23:50:00+03:00",
+  "window": {
+    "since": "2026-11-29T21:40:00+03:00",
+    "until": "2026-11-29T19:41:17.687582+03:00",
+    "logs": [
+      "D:\\valstan\\REPO\\sarafan\\logs\\setka-worker.err.log",
+      "D:\\valstan\\REPO\\sarafan\\logs\\setka-wave-worker.err.log"
+    ],
+    "snapshot": "D:\\valstan\\REPO\\sarafan\\logs\\night_cut_20261129-194117"
+  },
+  "thresholds": {
+    "expect_waves": 3,
+    "expect_regions": 84,
+    "min_free_mb": 1000
+  },
+  "logs": {
+    "lines_total": 108345,
+    "lines_in_window": 441,
+    "lines_without_ts": 441,
+    "first_ts": "2026-11-27 07:43:04.021000+03:00",
+    "last_ts": "2026-11-29 19:41:00.013000+03:00",
+    "p253_diagnostics": 0,
+    "p253_samples": [],
+    "revoked_by_class": {
+      "wave": 0,
+      "digest": 0,
+      "other": 0
+    },
+    "revoked_other_tasks": {},
+    "revoked_samples": [],
+    "succeeded_by_task": {},
+    "succeeded_moments": [],
+    "waves_succeeded": 0,
+    "digest_published": 0,
+    "digest_regions_seen": 0,
+    "digest_fanout_regions": null
+  },
+  "slots": [
+    {
+      "name": "копир 22:00",
+      "task": "parse_and_publish_theme",
+      "slot": "2026-11-29T22:00:00+03:00",
+      "ok": false
+    },
+    {
+      "name": "admin 22:20",
+      "task": "run_all_regions_theme",
+      "slot": "2026-11-29T22:20:00+03:00",
+      "ok": false
+    },
+    {
+      "name": "sport 22:50",
+      "task": "run_all_regions_theme",
+      "slot": "2026-11-29T22:50:00+03:00",
+      "ok": false
+    }
+  ],
+  "redis": {
+    "unacked": 33,
+    "unacked_by_task": {
+      "tasks.parsing_scheduler_tasks.parse_and_publish_theme": 33
+    },
+    "queues": {
+      "celery": 0,
+      "wave": 94,
+      "digest": 0,
+      "probe": 0
+    },
+    "publication": 33
+  },
+  "baseline": {
+    "path": "D:\\valstan\\REPO\\sarafan\\logs\\night_cut_baseline.json",
+    "night": "2026-11-29",
+    "created": true,
+    "value": 33,
+    "unacked_total": 33,
+    "ts": "2026-11-29T19:41:17.687582+03:00"
+  },
+  "paid": {
+    "by_engine": {},
+    "deepseek_by_label": {},
+    "paid_total": 0,
+    "failures": {}
+  },
+  "engine_discovery": {
+    "ok": 0,
+    "failed": 0,
+    "reasons": {},
+    "engines": {}
+  },
+  "memory_free_mb": 2556,
+  "digest_db": {
+    "regions": 0,
+    "publications": 0
+  },
+  "gates": [
+    {
+      "id": "p253",
+      "title": "диагностика общего event-loop",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": true,
+      "note": "коллизии P253 в логах воркеров"
+    },
+    {
+      "id": "revoked_publication",
+      "title": "отброшены волны или сводка",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": true,
+      "note": "потеря публикации; отбрасывание копий периодики (ad_reposts, broadcasts) считается отдельно и гейтом не является"
+    },
+    {
+      "id": "waves",
+      "title": "вечерние волны выполнены",
+      "value": 0,
+      "expect": 3,
+      "ok": false,
+      "judged": true,
+      "note": "слоты по расписанию: копир 22:00 — НЕ ВЫПОЛНЕН, admin 22:20 — НЕ ВЫПОЛНЕН, sport 22:50 — НЕ ВЫПОЛНЕН"
+    },
+    {
+      "id": "digest",
+      "title": "сборники сводки опубликованы",
+      "value": 0,
+      "expect": 84,
+      "ok": false,
+      "judged": true,
+      "note": "регионов со сборником по журналу публикаций (в логе — 0); журнал переживает обнуление логов"
+    },
+    {
+      "id": "unacked",
+      "title": "в хвосте нет волн/сводки",
+      "value": 33,
+      "expect": 0,
+      "ok": false,
+      "judged": false,
+      "note": "база не записана в этом окне: запустите скрипт ДО волн, чтобы он записал базу, и судите по второму прогону"
+    },
+    {
+      "id": "paid",
+      "title": "платных вызовов DeepSeek",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": true,
+      "note": "окно ночи; движок должен отвечать сам"
+    }
+  ],
+  "verdict": "базовый прогон: ночь 2026-11-29 начнётся в 21:40 — суд после 23:50"
+}
