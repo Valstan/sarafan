@@ -285,6 +285,7 @@ def slot_budget(
     until: Optional[datetime],
     *,
     slots: int = DEFAULT_SLOTS,
+    night_window: Optional[Tuple[Optional[datetime], Optional[datetime]]] = None,
 ) -> Dict[str, Any]:
     """Бюджет ночи: сколько слот-времени съел каждый класс и хватило ли ёмкости.
 
@@ -300,15 +301,26 @@ def slot_budget(
     показывала бы зелёную ночь, в которой четверть волн пропала молча (P253):
     пропавшие задачи слота не занимали — они в нём и не дошли.
 
+    **Ёмкость — от всей ночи, а не от прошедшей части окна.** Ночь живёт
+    21:40→05:00; вердикт, снятый в 23:53, меряет спрос за 2 ч 13 мин, но
+    сравнивать его надо с **полной** ёмкостью ночи (7 ч 20 мин × места).
+    Иначе ночь, снятая на рассвете, выглядит переполненной на 107 %, хотя
+    занято 32 % (живой замер 29.11 23:53 — дефект найден и починен).
+
     **Что это не.** Не гейт: решение о том, красная ночь или нет, принимают
     гейты приёмки (волны вышли / не вышли, сборники вышли / не вышли). Бюджет
     объясняет причину и даёт владельцу цену каждого варианта.
     """
-    window_sec = 0.0
+    measured_sec = 0.0
     if since is not None:
         end = until or datetime.now(MSK)
-        window_sec = max(0.0, (end - since).total_seconds())
-    capacity = window_sec * max(1, int(slots))
+        measured_sec = max(0.0, (end - since).total_seconds())
+    night_sec = measured_sec
+    if night_window:
+        night_start, night_end = night_window
+        if night_start is not None and night_end is not None:
+            night_sec = max(0.0, (night_end - night_start).total_seconds())
+    capacity = night_sec * max(1, int(slots))
 
     durations = log_stats.get("duration_by_class") or {}
     revoked = log_stats.get("revoked_by_class") or {}
@@ -340,11 +352,13 @@ def slot_budget(
 
     load_pct = (100.0 * demand / capacity) if capacity else 0.0
     needed = 0
-    if window_sec > 0:
-        needed = int(-(-demand // window_sec))  # ceil без импорта math
+    if night_sec > 0:
+        needed = int(-(-demand // night_sec))  # ceil без импорта math
     return {
         "slots": int(slots),
-        "window_sec": window_sec,
+        "measured_sec": measured_sec,
+        "night_sec": night_sec,
+        "window_sec": night_sec,
         "capacity_sec": capacity,
         "demand_sec": demand,
         "load_pct": load_pct,
@@ -358,7 +372,8 @@ def budget_lines(budget: Dict[str, Any]) -> List[str]:
     """Бюджет ночи — человекочитаемыми строками."""
     if budget["window_sec"] <= 0:
         return ["бюджет ночи: окно ещё не началось (срез снят до слота сводки)"]
-    lines = [
+    partial = budget.get("measured_sec", 0) < budget["window_sec"] - 60
+    head = (
         "бюджет ночи: %d место(а) публикации, ёмкость %.1f слот-ч, спрос %.1f слот-ч (%.0f%%)"
         % (
             budget["slots"],
@@ -366,7 +381,13 @@ def budget_lines(budget: Dict[str, Any]) -> List[str]:
             budget["demand_sec"] / 3600,
             budget["load_pct"],
         )
-    ]
+    )
+    if partial:
+        head += " — спрос накоплен за %.1f ч из %.1f ч ночи (нижняя граница)" % (
+            budget["measured_sec"] / 3600,
+            budget["window_sec"] / 3600,
+        )
+    lines = [head]
     for klass in ("digest", "wave", "other"):
         row = budget["classes"][klass]
         if not row["succeeded"] and not row["lost"]:
@@ -534,6 +555,21 @@ def night_window(now: Optional[datetime] = None) -> Dict[str, Any]:
         "mode": mode,
         "night": night.strftime("%Y-%m-%d"),
     }
+
+
+def night_bounds(since: datetime) -> Tuple[datetime, datetime]:
+    """Границы ночи, которой принадлежит момент ``since``: слот сводки → 05:00.
+
+    Ночь начинается в 21:40 и кончается в 05:00 следующих суток, поэтому окно
+    после полуночи принадлежит ночи **предыдущего** дня.
+    """
+    slot = since.replace(hour=DIGEST_SLOT[0], minute=DIGEST_SLOT[1], second=0, microsecond=0)
+    if since < slot:
+        slot -= timedelta(days=1)
+    end = (slot + timedelta(days=1)).replace(
+        hour=NIGHT_END_SLOT[0], minute=0, second=0, microsecond=0
+    )
+    return slot, end
 
 
 def parse_iso_moment(value: str) -> datetime:
@@ -1242,6 +1278,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         since,
         until,
         slots=int(args.slots),
+        # Ёмкость — от ВСЕЙ ночи (21:40→05:00), а не от прошедшей части окна:
+        # вердикт, снятый в 23:53, иначе выглядел бы переполненным на 107 %
+        # при фактических 32 % (дефект найден на живой ночи 29.11).
+        night_window=night_bounds(since),
     )
     report["budget"]["source"] = [path.name for path in publishing_logs]
     report["slots"] = wave_slot_status(report["logs"]["succeeded_moments"], since)
