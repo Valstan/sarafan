@@ -25,6 +25,18 @@
 дала бы неверный район («Калинино» → Кунгурский район вместо Малмыжского) — такая
 ошибка выключила бы чужой, но правильный донор.
 
+**У нового региона нет главной группы (P270).** «Наш район» берётся из города
+главной группы, а у нового региона главной группы ещё нет — значит, нет и
+«нашего района». Сверять город группы тогда было не с чем, и вердикт решался
+**по названию группы**: «Зеленогорск» (Красноярский край) проходил в пул
+Марий Эла, потому что в списке локалитетов Моркинского есть посёлок
+Зеленогорск. Теперь область региона известна и без VK — по **иерархии регионов**
+(``regions.parent_region_id`` → область), — и город группы сверяется с ней:
+город указывает на чужую область ⇒ «свой» по имени объявлять нельзя.
+Сверка по списку локалитетов для этого не годится: у малых деревень список
+неполон, и правило «город не в списке ⇒ чужой» выкидывало бы настоящих
+доноров (взвешено замером — см. P270).
+
 **Что делает модуль.** Только считает и советует: возвращает вердикт
 (``own`` / ``foreign`` / ``unknown``) с названием настоящего района. Запись в БД —
 дело человека (или ``scripts/donor_triage.py --apply``).
@@ -151,6 +163,77 @@ def district_keys(value: Optional[str]) -> Tuple[str, str]:
     if len(parts) == 1:
         return (place_key(parts[0]), "")
     return (place_key(parts[0]), place_key(parts[1]))
+
+
+#: Слова, которые называют ТИП субъекта, а не сам субъект. «Республика Марий Эл»
+#: и «МАРИЙ ЭЛ» — одна область, и сверять их надо как одну.
+_OBLAST_TYPE_WORDS = (
+    "область",
+    "области",
+    "областью",
+    "областях",
+    "областей",
+    "республика",
+    "республике",
+    "республики",
+    "республику",
+    "республик",
+    "респ",
+    "край",
+    "края",
+    "краю",
+    "крае",
+    "округ",
+    "округа",
+    "округе",
+    "округов",
+    "автономный",
+    "автономная",
+    "автономное",
+    "автономного",
+    "автономной",
+    "ао",
+    "аок",
+)
+
+#: Минимальное совпадение в названии области (в буквах). Четыре — по тем же
+#: основам, что и у места: падеж и порядок слов не должны ломать сверку.
+_OBLAST_MIN_MATCH = 4
+
+
+def oblast_key(value: Optional[str]) -> str:
+    """Нормализованное название области: «Республика Марий Эл» → «марий эл».
+
+    Слова-типы (область, республика, край, автономный округ) убираются: они
+    называют **тип** субъекта, а не сам субъект.
+    """
+    words = [w for w in norm_place(value).split() if w not in _OBLAST_TYPE_WORDS]
+    return " ".join(words)
+
+
+def oblast_same(left: Optional[str], right: Optional[str]) -> bool:
+    """Одна ли это область, по двум названиям.
+
+    **Почему не точное равенство.** Один и тот же субъект в разных источниках
+    называется по-разному: VK отдаёт «Республика Татарстан», в базе регион
+    называется «ТАТАРСТАН», а «Удмуртская Республика» — это всё та же
+    «УДМУРТИЯ». Поэтому сверка идёт по **общему началу** нормализованного
+    названия (не короче четырёх букв): «удмуртская» и «удмуртия» — одно.
+
+    Ложное «это разные области» здесь опаснее пропущенного «чужая»: облыгать
+    субъект — значит выкинуть настоящего донора. Общая длина в четыре буквы
+    для наших областей (Кировская, Татарстан, Марий Эл) чужих не задевает.
+    """
+    a = oblast_key(left)
+    b = oblast_key(right)
+    if not a or not b:
+        return False
+    common = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        common += 1
+    return common >= _OBLAST_MIN_MATCH
 
 
 # ---------------------------------------------------------------------------
@@ -299,12 +382,20 @@ def group_place(
 
 @dataclass
 class RegionDistrict:
-    """Наш район: как он называется в VK и какие у него населённые пункты."""
+    """Наш район: как он называется в VK и какие у него населённые пункты.
+
+    **Две области, а не одна.** ``oblast`` — область, которую назвал VK (город
+    главной группы); ``oblast_declared`` — область региона по **иерархии
+    регионов** (``regions.parent_region_id`` → область). Вторая нужна там, где
+    первой ещё нет: у нового региона главной группы ещё не создано, значит нет
+    и города, а без области сверять город не с чем (P270).
+    """
 
     code: str
     name: str
     raion: str = ""
     oblast: str = ""
+    oblast_declared: str = ""
     localities: List[str] = field(default_factory=list)
 
     @property
@@ -312,8 +403,13 @@ class RegionDistrict:
         return place_key(self.raion)
 
     @property
-    def oblast_key(self) -> str:
-        return place_key(self.oblast)
+    def oblast_names(self) -> List[str]:
+        """Наши области — обе: по VK и по иерархии.
+
+        Пустой список означает «область неизвестна»: сверять город с областью
+        не с чем, и правило молчит (а не решает по названию группы).
+        """
+        return [value for value in (self.oblast, self.oblast_declared) if value]
 
 
 def region_district(
@@ -322,6 +418,7 @@ def region_district(
     *,
     raion: str = "",
     oblast: str = "",
+    oblast_declared: str = "",
     localities: Optional[Iterable[str]] = None,
 ) -> RegionDistrict:
     """Собрать описание нашего района для сравнения."""
@@ -330,6 +427,7 @@ def region_district(
         name=name,
         raion=raion,
         oblast=oblast,
+        oblast_declared=oblast_declared,
         localities=[str(x) for x in (localities or [])],
     )
 
@@ -488,7 +586,10 @@ def classify_group(
     2. **Город известен, а район другой** → ``foreign``: называем настоящий
        район. Область сверяется отдельно: «Малмыжский район» в Кировской
        области и «Малмыжский район» в Татарстане — разные места.
-    3. **Город неизвестен** → сверка по **названию** группы: назван ровно
+    3. **«Нашего района» нет (у региона нет главной группы), а город группы
+       указывает на чужую область** → ``foreign``: по имени «свой» объявлять
+       нельзя (P270). Область региона берётся по иерархии регионов.
+    4. **Город неизвестен** → сверка по **названию** группы: назван ровно
        один наш район → ``own``; назван ровно один чужой → ``foreign``; названо
        несколько или ни одного → ``unknown`` («не знаю» ≠ «свой»).
 
@@ -513,14 +614,17 @@ def classify_group(
         bool(marker_hits_all) and own_region_id in marker_hits_all and len(marker_hits_all) > 1
     )
 
+    # Наши области: по VK (город главной группы) и по иерархии регионов.
+    our_oblasts = own.oblast_names
+
     if place.known:
         raion_key = place_key(place.raion)
         own_key = own.raion_key
         if own_key and raion_key == own_key:
             same_oblast = (
-                not own.oblast_key
-                or not place_key(place.oblast)
-                or (place_key(place.oblast) == own.oblast_key)
+                not our_oblasts
+                or not oblast_key(place.oblast)
+                or any(oblast_same(place.oblast, name) for name in our_oblasts)
             )
             if same_oblast:
                 return GroupVerdict(
@@ -560,6 +664,53 @@ def classify_group(
                 district=place.label(),
                 reason="город группы — %s (%s); наш район — %s"
                 % (place.title, place.raion, own.raion or own.name),
+                place=place,
+                evidence="city",
+            )
+
+    # --- «нашего района» нет: сверяем по ОБЛАСТИ (P270) ----------------------
+    # У нового региона главной группы ещё нет, значит нет и города, а значит
+    # «наш район» неизвестен. Раньше на этом месте сверка по городу просто
+    # пропускалась, и вердикт решался ПО НАЗВАНИЮ группы: «Зеленогорск»
+    # (Красноярский край) проходил в пул Марий Эла, потому что в списке
+    # локалитетов Моркинского есть посёлок Зеленогорск.
+    #
+    # Теперь область региона известна (по иерархии регионов), и город группы
+    # сверяется с ней: город указывает на ЧУЖУЮ область ⇒ «свой» по имени
+    # объявлять нельзя, вердикт «не его».
+    #
+    # Область нужна, а не список локалитетов: список у малых деревень неполон,
+    # и правило «город не в списке ⇒ чужой» выкидывало бы настоящих доноров.
+    # Область же — это адрес, и ошибиться в ней трудно.
+    if not own.raion_key:
+        if (
+            our_oblasts
+            and place.oblast
+            and not any(oblast_same(place.oblast, name) for name in our_oblasts)
+        ):
+            if multi_district:
+                # Многорайонная группа (P236) — вердикт по одному городу ничего
+                # о ней не значит: решение за человеком. Как и в ветке выше.
+                others_codes = sorted(
+                    code
+                    for code, rid in region_ids_by_code.items()
+                    if rid in marker_hits_all and rid != own_region_id
+                )
+                return GroupVerdict(
+                    verdict=VERDICT_UNKNOWN,
+                    district=", ".join(others_codes),
+                    reason=(
+                        "название называет несколько районов (%s) — группа многорайонная, "
+                        "решение за человеком" % ", ".join(others_codes)
+                    ),
+                    place=place,
+                    evidence="name",
+                )
+            return GroupVerdict(
+                verdict=VERDICT_FOREIGN,
+                district=place.label(),
+                reason="город группы — %s (%s), а наша область — %s"
+                % (place.title, place.oblast, ", ".join(our_oblasts)),
                 place=place,
                 evidence="city",
             )
@@ -631,6 +782,8 @@ __all__ = [
     "place_key",
     "norm_place",
     "district_keys",
+    "oblast_key",
+    "oblast_same",
     "reset_cache",
     "load_region_districts",
     "audit_region_donors",
@@ -640,6 +793,36 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Сервисная часть: работа с БД и VK
 # ---------------------------------------------------------------------------
+
+
+def _declared_oblast(regions_by_id: Dict[int, Any], region: Any) -> str:
+    """Область региона по **иерархии регионов** — без VK и без миграций.
+
+    **Откуда.** У каждого района есть родитель (``regions.parent_region_id``) —
+    это область: «МАРИ-ТУРЕКСКИЙ - ИНФО» → «МАРИЙ ЭЛ - ИНФО». У области
+    (``kind='oblast'``) родителя нет, и область — она сама.
+
+    **Зачем.** У нового региона главной группы ещё нет, значит нет и города,
+    а город — это и есть адрес региона в терминах VK. Без иерархии сверять
+    город группы не с чем, и вердикт решался по названию группы (P270).
+    Иерархия уже есть в базе и заполняется при создании региона — в отличие
+    от поля ``oblast`` в ``region_configs``, которого там нет вовсе.
+
+    Пустая строка — область неизвестна (регион без родителя). Тогда правило
+    молчит, а не решает по названию: «не знаю» остаётся «не знаю».
+    """
+    from modules.donor_triage import district_part
+
+    kind = str(getattr(region, "kind", "") or "raion")
+    if kind == "oblast":
+        return district_part(str(getattr(region, "name", "") or ""))
+    parent = regions_by_id.get(int(getattr(region, "parent_region_id", 0) or 0))
+    if parent is None:
+        return ""
+    if str(getattr(parent, "kind", "") or "raion") != "oblast":
+        # Родитель — не область (например, страна): область неизвестна.
+        return ""
+    return district_part(str(getattr(parent, "name", "") or ""))
 
 
 async def load_region_districts(
@@ -654,7 +837,9 @@ async def load_region_districts(
     а не названия районов.
 
     Район без главной группы или с неизвестным городом остаётся с пустым
-    ``raion``: такой регион сравнивается только по названию группы.
+    ``raion``: «нашего района» тогда неизвестно, и сверка идёт по **области**
+    (``oblast_declared`` — по иерархии регионов). Если и область неизвестна,
+    регион сравнивается только по названию группы.
     """
     from sqlalchemy import select
 
@@ -662,6 +847,7 @@ async def load_region_districts(
     from database.models_extended import RegionConfig
 
     regions = list((await session.execute(select(Region))).scalars().all())
+    regions_by_id = {int(r.id): r for r in regions}
     configs = {
         str(c.region_code): c for c in (await session.execute(select(RegionConfig))).scalars().all()
     }
@@ -706,6 +892,7 @@ async def load_region_districts(
             str(region.name or ""),
             raion=raion,
             oblast=oblast,
+            oblast_declared=_declared_oblast(regions_by_id, region),
             localities=localities,
         )
     return out
@@ -820,6 +1007,7 @@ async def audit_region_donors(
             "region_name": str(region.name or ""),
             "own_raion": own.raion,
             "own_oblast": own.oblast,
+            "own_oblast_declared": own.oblast_declared,
             "localities": own.localities,
             "entries": entries,
             "counts": {

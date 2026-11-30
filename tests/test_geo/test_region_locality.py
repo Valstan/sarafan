@@ -522,3 +522,324 @@ def test_mark_foreign_source_appends_note():
     )
     assert mark_foreign_source("Свой клуб", "") == "Свой клуб"
     assert mark_foreign_source("", "не из нашего района") == ""
+
+
+# ---------------------------------------------------------------------------
+# Новый регион без главной группы: сверка по области (P270)
+# ---------------------------------------------------------------------------
+
+#: Новый район Марий Эла: главной группы ещё нет, значит нет и «нашего района»
+#: (``raion`` пуст), но область известна — по иерархии регионов.
+MARI_TUREKSKY = region_district(
+    "mari_tureksky",
+    "МАРИ-ТУРЕКСКИЙ - ИНФО",
+    oblast="МАРИЙ ЭЛ",
+    localities=[
+        "Мари-Турек",
+        "Большой Карлыган",
+        "Косолапово",
+        "Мари-Билямор",
+        "Мариец",
+        "Хлебниково",
+        "Энгербал",
+        "Сардаял",
+        "Сысоево",
+        "Нартас",
+    ],
+)
+
+MORKINSKY = region_district(
+    "morkinsky",
+    "МОРКИНСКИЙ - ИНФО",
+    oblast="МАРИЙ ЭЛ",
+    localities=[
+        "Морки",
+        "Зеленогорск",
+        "Коркатово",
+        "Красный Стекловар",
+        "Себеусад",
+        "Семисола",
+        "Шиньша",
+        "Шоруньжа",
+        "Алмаметьево",
+        "Азъял",
+    ],
+)
+
+#: Регионы сети для этой части тестов: два новых района Марий Эла + соседи.
+MARI_REGIONS = {
+    150: SimpleNamespace(code="mari_tureksky", name="МАРИ-ТУРЕКСКИЙ - ИНФО", kind="raion"),
+    151: SimpleNamespace(code="morkinsky", name="МОРКИНСКИЙ - ИНФО", kind="raion"),
+    5: SimpleNamespace(code="ur", name="УРЖУМ - ИНФО", kind="raion"),
+    21: SimpleNamespace(code="kirov_obl", name="КИРОВСКАЯ ОБЛАСТЬ - ИНФО", kind="oblast"),
+}
+
+
+def _mari_index():
+    """Индекс локалитетей сети — как в бою (``build_locality_index``)."""
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    for rid, region in MARI_REGIONS.items():
+        index.add_region(rid, region.name)
+    for locality in MARI_TUREKSKY.localities:
+        index.add_locality(150, locality)
+    for locality in MORKINSKY.localities:
+        index.add_locality(151, locality)
+    return index
+
+
+def test_new_region_foreign_city_by_oblast_is_not_own():
+    """У региона без главной группы город из чужой области ⇒ «не его».
+
+    Ровно случай P270: «Зеленогорск» — город Красноярского края, а в списке
+    локалитетов Моркинского есть посёлок Зеленогорск. Без сверки по области
+    вердикт решался по названию, и группа проходила в пул как «свой».
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Зеленогорск",
+        raion="",
+        oblast="Красноярский край",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=MORKINSKY,
+        own_region_id=151,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Зеленогорск",
+    )
+    assert verdict.verdict == VERDICT_FOREIGN
+    assert verdict.evidence == "city"
+    assert "Красноярский край" in verdict.district
+
+
+def test_new_region_oblast_from_hierarchy_is_not_own():
+    """Область нового региона приходит из иерархии — и сверка работает.
+
+    В бою у нового региона главной группы ещё нет, значит область из VK тоже
+    пуста: область приходит из ``regions.parent_region_id`` (собирает
+    ``load_region_districts``). Здесь это проверено напрямую.
+    """
+    own = region_district(
+        "morkinsky",
+        "МОРКИНСКИЙ - ИНФО",
+        oblast_declared="МАРИЙ ЭЛ",
+        localities=MORKINSKY.localities,
+    )
+    place = VKPlace(
+        city_id=165754220,
+        title="Зеленогорск",
+        raion="",
+        oblast="Красноярский край",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=own,
+        own_region_id=151,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Зеленогорск",
+    )
+    assert verdict.verdict == VERDICT_FOREIGN
+
+
+def test_new_region_foreign_city_without_raion_is_not_own():
+    """Город чужой области без района (город-областной центр) — тоже «не его».
+
+    «Дмитров» и «Курган» в VK не имеют района (``area`` пуст), но область
+    названа — и она чужая.
+    """
+    place = VKPlace(
+        city_id=138126508,
+        title="Дмитров",
+        raion="Дмитровский городской округ",
+        oblast="Московская область",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=MARI_TUREKSKY,
+        own_region_id=150,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Садовый центр КОСОЛАПОВО || Дмитров",
+    )
+    assert verdict.verdict == VERDICT_FOREIGN
+    assert "Московская область" in verdict.district
+
+
+def test_new_region_unknown_city_stays_as_before():
+    """Город неизвестен — вердикт по названию, как раньше (функция не сужена)."""
+    verdict = classify_group(
+        VKPlace(),
+        own=MORKINSKY,
+        own_region_id=151,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Зеленогорск Он-лайн",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_new_region_own_city_stays_own():
+    """Город в нашей области — «свой», как раньше (сверка не сужает пул)."""
+    place = VKPlace(
+        city_id=194953360,
+        title="Косолапово",
+        raion="Мари-Турекский район",
+        oblast="Республика Марий Эл",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=MARI_TUREKSKY,
+        own_region_id=150,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="МКУК Косолаповская сельская библиотека",
+    )
+    assert verdict.verdict == VERDICT_OWN
+
+
+def test_new_region_city_without_oblast_stays_as_before():
+    """Область города неизвестна (Москва без ``region``) — правило молчит.
+
+    «Не знаю» остаётся «не знаю»: город без области не доказывает чужесть.
+    """
+    place = VKPlace(
+        city_id=198268419,
+        title="Москва",
+        raion="",
+        oblast="",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=MARI_TUREKSKY,
+        own_region_id=150,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Православие в Хлебниково и Шереметьевском",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_new_region_without_known_oblast_stays_as_before():
+    """У региона нет и главной группы, и области — вердикт по названию, как раньше."""
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    index.add_region(15, "Тест-Инфо")
+    index.add_locality(15, "Хлебниково")
+
+    own = region_district("test", "Тест-Инфо", localities=["Хлебниково"])
+    verdict = classify_group(
+        VKPlace(city_id=139586244, title="Долгопрудный", raion="", oblast="Московская область"),
+        own=own,
+        own_region_id=15,
+        region_ids_by_code={"test": 15},
+        locality_index=index,
+        group_name="Барахолка Новые Водники Хлебниково Долгопрудный",
+    )
+    assert verdict.verdict == VERDICT_OWN
+
+
+def test_new_region_multi_district_group_is_not_foreign():
+    """Многорайонная группа у нового региона — «не знаю», а не «чужая» (P236).
+
+    Правило многорайонного донора не снимается: «Мари-Турек и Уржум» честно
+    охватывает два района, и вердикт по одному городу ничего о ней не значит.
+    """
+    place = VKPlace(
+        city_id=14188,
+        title="Подосиновец",
+        raion="Подосиновский район",
+        oblast="Кировская область",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=MARI_TUREKSKY,
+        own_region_id=150,
+        region_ids_by_code={r.code: rid for rid, r in MARI_REGIONS.items()},
+        locality_index=_mari_index(),
+        group_name="Мари-Турек и Уржум",
+        district_markers=district_marker_index(MARI_REGIONS, _mari_index()),
+    )
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert "многорайонная" in verdict.reason
+
+
+def test_region_with_main_group_keeps_city_verdict():
+    """У региона с главной группой сверка по городу работает как раньше."""
+    foreign = VKPlace(
+        city_id=1139453,
+        title="Стрелка",
+        raion="Вадский район",
+        oblast="Нижегородская область",
+        resolved=True,
+    )
+    verdict = classify_group(foreign, own=OPARINO, own_region_id=50)
+    assert verdict.verdict == VERDICT_FOREIGN
+    assert verdict.evidence == "city"
+
+    own_place = VKPlace(
+        city_id=10684,
+        title="Опарино",
+        raion="Опаринский район",
+        oblast="Кировская область",
+        resolved=True,
+    )
+    assert classify_group(own_place, own=OPARINO, own_region_id=50).verdict == VERDICT_OWN
+
+
+def test_oblast_same_survives_naming_variants():
+    """Область сверяется по названию, а не по точному равенству строк."""
+    from modules.region_locality import oblast_same
+
+    assert oblast_same("Республика Марий Эл", "МАРИЙ ЭЛ") is True
+    assert oblast_same("Республика Татарстан", "ТАТАРСТАН") is True
+    assert oblast_same("Кировская область", "КИРОВСКАЯ ОБЛАСТЬ") is True
+    assert oblast_same("Курганская область", "МАРИЙ ЭЛ") is False
+    assert oblast_same("Московская область", "Республика Марий Эл") is False
+    assert oblast_same("", "МАРИЙ ЭЛ") is False
+    assert oblast_same("МАРИЙ ЭЛ", "") is False
+
+
+def test_declared_oblast_taken_from_region_hierarchy():
+    """Область региона — по иерархии (``parent_region_id`` → область).
+
+    У нового региона главной группы нет, а область в базе уже есть: это
+    единственный источник «нашей области», который работает до создания
+    группы.
+    """
+    from modules.region_locality import _declared_oblast
+
+    regions = {
+        148: SimpleNamespace(
+            code="mari_el_obl", name="МАРИЙ ЭЛ - ИНФО", kind="oblast", parent_region_id=None
+        ),
+        150: SimpleNamespace(
+            code="mari_tureksky",
+            name="МАРИ-ТУРЕКСКИЙ - ИНФО",
+            kind="raion",
+            parent_region_id=148,
+        ),
+        21: SimpleNamespace(
+            code="kirov_obl", name="КИРОВСКАЯ ОБЛАСТЬ - ИНФО", kind="oblast", parent_region_id=None
+        ),
+        1: SimpleNamespace(code="mi", name="МАЛМЫЖ - ИНФО", kind="raion", parent_region_id=21),
+        15: SimpleNamespace(code="test", name="Тест-Инфо", kind="raion", parent_region_id=None),
+    }
+    assert _declared_oblast(regions, regions[150]) == "МАРИЙ ЭЛ"
+    assert _declared_oblast(regions, regions[1]) == "КИРОВСКАЯ ОБЛАСТЬ"
+    # Область — сама себе родитель.
+    assert _declared_oblast(regions, regions[148]) == "МАРИЙ ЭЛ"
+    # Родителя нет → область неизвестна, и правило молчит.
+    assert _declared_oblast(regions, regions[15]) == ""
