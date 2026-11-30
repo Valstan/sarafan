@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-11-30T01:09:21.260438+03:00",
+  "generated_at": "2026-11-30T02:57:38.170661+03:00",
   "night": "2026-11-29",
   "mode": "verdict",
   "ready_at": "2026-11-29T23:50:00+03:00",
   "window": {
     "since": "2026-11-29T21:40:00+03:00",
-    "until": "2026-11-30T01:09:21.260438+03:00",
+    "until": "2026-11-30T02:57:38.170661+03:00",
     "logs": [
       "D:\\valstan\\REPO\\sarafan\\logs\\setka-worker.err.log",
       "D:\\valstan\\REPO\\sarafan\\logs\\setka-wave-worker.err.log"
@@ -17,11 +17,11 @@
     "min_free_mb": 1000
   },
   "logs": {
-    "lines_total": 67881,
-    "lines_in_window": 4255,
+    "lines_total": 68971,
+    "lines_in_window": 5345,
     "lines_without_ts": 246,
     "first_ts": "2026-11-27 07:43:30.425000+03:00",
-    "last_ts": "2026-11-30 01:09:00.017000+03:00",
+    "last_ts": "2026-11-30 02:57:00.047000+03:00",
     "p253_diagnostics": 0,
     "p253_samples": [],
     "revoked_by_class": {
@@ -44,35 +44,36 @@
       "[2026-11-29 22:08:14,001: INFO/MainProcess] Discarding revoked task: tasks.broadcast_tasks.dispatch_broadcasts[6aed68c8-2595-4cc4-a05d-f9923f8bdc4a]"
     ],
     "succeeded_by_task": {
-      "tasks.celery_app.dispatch_ad_reposts": 204,
-      "tasks.broadcast_tasks.dispatch_broadcasts": 202,
+      "tasks.celery_app.dispatch_ad_reposts": 312,
+      "tasks.broadcast_tasks.dispatch_broadcasts": 310,
       "tasks.celery_app.auto_greet_ad_requests": 3,
       "tasks.parsing_scheduler_tasks.mirror_community_to_telegram": 5,
       "tasks.digest_tasks.publish_daily_digest_fanout": 1,
-      "tasks.vk_bot_tasks.check_vk_bot_heartbeat": 21,
-      "tasks.celery_app.check_minimax_engine_heartbeat": 7,
+      "tasks.vk_bot_tasks.check_vk_bot_heartbeat": 32,
+      "tasks.celery_app.check_minimax_engine_heartbeat": 11,
       "tasks.celery_app.reconcile_scheduled_publications": 9,
-      "tasks.celery_app.check_telegram_bot_identity": 4,
+      "tasks.celery_app.check_telegram_bot_identity": 6,
       "tasks.celery_app.notify_max_new_ads": 3,
       "tasks.celery_app.unpin_ad_posts": 3,
       "tasks.celery_app.scan_suggested_ads": 3,
       "tasks.celery_app.check_recent_comments": 2,
-      "tasks.celery_app.sweep_opencode_tmp": 7,
-      "tasks.celery_app.check_classifier_heartbeat": 2,
+      "tasks.celery_app.sweep_opencode_tmp": 10,
+      "tasks.celery_app.check_classifier_heartbeat": 3,
       "tasks.celery_app.scan_inbound_dm_ads": 2,
       "tasks.celery_app.watch_ad_pending": 2,
       "tasks.celery_app.check_bulletin_heartbeat": 1,
-      "tasks.celery_app.classify_pending_posts": 3,
-      "tasks.radar_tasks.check_radar_poll_heartbeat": 3,
+      "tasks.celery_app.classify_pending_posts": 5,
+      "tasks.radar_tasks.check_radar_poll_heartbeat": 5,
       "tasks.celery_app.check_suggested_posts": 1,
-      "tasks.broadcast_tasks.check_broadcast_heartbeat": 3,
-      "tasks.celery_app.check_ad_repost_heartbeat": 3,
+      "tasks.broadcast_tasks.check_broadcast_heartbeat": 5,
+      "tasks.celery_app.check_ad_repost_heartbeat": 5,
       "tasks.celery_app.check_unread_messages": 1,
-      "tasks.promo_tasks.check_promo_heartbeat": 3,
+      "tasks.promo_tasks.check_promo_heartbeat": 5,
       "tasks.celery_app.refresh_post_metrics": 1,
+      "tasks.celery_app.collect_oblast_unique_snapshots": 1,
       "tasks.parsing_scheduler_tasks.run_all_regions_theme": 3,
       "tasks.parsing_scheduler_tasks.parse_and_publish_theme": 28,
-      "tasks.digest_tasks.publish_daily_digest_region": 53
+      "tasks.digest_tasks.publish_daily_digest_region": 83
     },
     "succeeded_moments": [
       [
@@ -2072,6 +2073,998 @@
         "2026-11-30 01:09:00.017000+03:00"
       ],
       [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:10:00.031000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:10:00.037000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:11:00.084000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:11:00.102000+03:00"
+      ],
+      [
+        "check_radar_poll_heartbeat",
+        "2026-11-30 01:12:00.118000+03:00"
+      ],
+      [
+        "classify_pending_posts",
+        "2026-11-30 01:12:01.238000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:12:01.243000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:12:01.247000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:13:00.011000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 01:13:00.180000+03:00"
+      ],
+      [
+        "check_minimax_engine_heartbeat",
+        "2026-11-30 01:13:00.283000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:13:00.289000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:14:00.011000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:14:00.017000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:15:00.007000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:15:00.012000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:16:00.008000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:16:00.017000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:17:00.057000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:17:00.062000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:18:00.018000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:18:00.023000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:19:00.028000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:19:00.034000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:20:00.189000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:20:00.199000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:21:00.028000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:21:00.038000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:22:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:22:00.032000+03:00"
+      ],
+      [
+        "check_broadcast_heartbeat",
+        "2026-11-30 01:22:00.059000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:23:00.008000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:23:00.016000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 01:23:00.058000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:24:00.053000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:24:00.061000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:25:00.011000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:25:00.017000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:26:00.071000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:26:00.079000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:27:00.703000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:27:00.773000+03:00"
+      ],
+      [
+        "check_ad_repost_heartbeat",
+        "2026-11-30 01:27:00.962000+03:00"
+      ],
+      [
+        "check_promo_heartbeat",
+        "2026-11-30 01:28:00.113000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:28:00.119000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:28:00.122000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:29:00.081000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:29:00.127000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:30:00.082000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:30:00.091000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:31:15.199000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:31:15.583000+03:00"
+      ],
+      [
+        "sweep_opencode_tmp",
+        "2026-11-30 01:32:02.958000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:32:02.984000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:32:03.060000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 01:33:00.317000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:33:00.341000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:33:00.351000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:34:00.036000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:34:00.042000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:35:00.087000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:35:00.091000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:36:00.009000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:36:00.013000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:37:00.143000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:37:00.150000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:38:00.053000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:38:00.066000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:39:00.020000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:39:00.024000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:40:00.500000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:40:00.587000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:41:00.039000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:41:00.045000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:42:00.020000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:42:00.028000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:43:00.048000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:43:00.098000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 01:43:00.134000+03:00"
+      ],
+      [
+        "check_minimax_engine_heartbeat",
+        "2026-11-30 01:43:00.227000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:44:00.011000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:44:00.015000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:45:00.008000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:45:00.011000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:46:00.011000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:46:00.039000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:47:00.027000+03:00"
+      ],
+      [
+        "check_telegram_bot_identity",
+        "2026-11-30 01:47:12.006000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:47:12.011000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:48:00.006000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:48:00.009000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:49:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:49:00.019000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:50:00.041000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:50:00.046000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:51:00.057000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:51:00.062000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:52:00.050000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:52:00.056000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:53:00.029000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:53:00.042000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 01:53:00.091000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:54:00.011000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:54:00.042000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:55:00.045000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:55:00.167000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:56:00.012000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:56:00.031000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:57:00.012000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:57:00.017000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:58:00.011000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:58:00.039000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 01:59:00.047000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 01:59:00.062000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:00:00.055000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:00:00.061000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:01:00.046000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:01:00.050000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:02:00.067000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:02:00.074000+03:00"
+      ],
+      [
+        "sweep_opencode_tmp",
+        "2026-11-30 02:02:00.699000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:03:00.055000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:03:00.090000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:03:00.094000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:04:00.009000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:04:00.041000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:05:00.013000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:05:00.021000+03:00"
+      ],
+      [
+        "check_classifier_heartbeat",
+        "2026-11-30 02:05:00.481000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:06:00.028000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:06:00.033000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:07:00.009000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:07:00.015000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:08:00.006000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:08:00.117000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:09:00.008000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:09:00.015000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:10:00.018000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:10:00.022000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:11:00.008000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:11:00.014000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:12:00.040000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:12:00.046000+03:00"
+      ],
+      [
+        "check_radar_poll_heartbeat",
+        "2026-11-30 02:12:00.088000+03:00"
+      ],
+      [
+        "classify_pending_posts",
+        "2026-11-30 02:12:01.035000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:13:00.012000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:13:00.016000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:13:00.061000+03:00"
+      ],
+      [
+        "check_minimax_engine_heartbeat",
+        "2026-11-30 02:13:00.120000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:14:00.028000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:14:00.032000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:15:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:15:00.039000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:16:00.007000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:16:00.010000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:17:00.008000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:17:00.013000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:18:00.022000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:18:00.028000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:19:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:19:00.039000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:20:00.009000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:20:00.014000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:21:00.008000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:21:00.016000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:22:00.024000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:22:00.028000+03:00"
+      ],
+      [
+        "check_broadcast_heartbeat",
+        "2026-11-30 02:22:00.046000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:23:00.008000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:23:00.021000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:23:00.026000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:24:00.007000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:24:00.013000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:25:07.722000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:25:07.737000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:26:00.016000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:26:00.043000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:27:00.060000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:27:00.070000+03:00"
+      ],
+      [
+        "check_ad_repost_heartbeat",
+        "2026-11-30 02:27:00.088000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:28:00.619000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:28:00.884000+03:00"
+      ],
+      [
+        "check_promo_heartbeat",
+        "2026-11-30 02:28:01.309000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:29:00.586000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:29:00.606000+03:00"
+      ],
+      [
+        "collect_oblast_unique_snapshots",
+        "2026-11-30 02:30:47.350000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:30:47.357000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:30:47.361000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:31:00.007000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:31:00.012000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:32:00.229000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:32:00.232000+03:00"
+      ],
+      [
+        "sweep_opencode_tmp",
+        "2026-11-30 02:32:01.228000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:33:00.059000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:33:00.064000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:33:00.077000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:34:00.007000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:34:00.014000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:35:00.009000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:35:00.025000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:36:00.007000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:36:00.016000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:37:00.027000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:37:00.032000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:38:00.007000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:38:00.013000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:39:00.013000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:39:00.038000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:40:00.007000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:40:00.010000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:41:00.017000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:41:00.020000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:42:00.007000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:42:00.012000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:43:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:43:00.016000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:43:00.027000+03:00"
+      ],
+      [
+        "check_minimax_engine_heartbeat",
+        "2026-11-30 02:43:00.085000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:44:00.008000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:44:00.012000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:45:00.023000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:45:00.027000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:46:00.009000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:46:00.014000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:47:00.008000+03:00"
+      ],
+      [
+        "check_telegram_bot_identity",
+        "2026-11-30 02:47:10.320000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:47:10.323000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:48:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:48:00.016000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:49:00.018000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:49:00.021000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:50:00.007000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:50:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:51:00.012000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:51:00.040000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:52:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:52:00.013000+03:00"
+      ],
+      [
+        "check_vk_bot_heartbeat",
+        "2026-11-30 02:53:00.019000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:53:00.022000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:53:00.026000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:54:00.010000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:54:00.014000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:55:00.006000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:55:00.012000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:56:00.064000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:56:00.068000+03:00"
+      ],
+      [
+        "dispatch_ad_reposts",
+        "2026-11-30 02:57:00.043000+03:00"
+      ],
+      [
+        "dispatch_broadcasts",
+        "2026-11-30 02:57:00.047000+03:00"
+      ],
+      [
         "run_all_regions_theme",
         "2026-11-29 21:49:02.432000+03:00"
       ],
@@ -2406,6 +3399,126 @@
       [
         "publish_daily_digest_region",
         "2026-11-30 01:07:46.979000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:09:36.693000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:12:36.943000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:16:32.080000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:18:22.200000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:18:56.047000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:24:17.881000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:26:20.273000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:27:29.335000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:35:19.775000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:43:13.580000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:44:38.083000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:45:39.831000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:47:27.419000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:49:43.392000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:53:48.844000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:54:13.932000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:54:49.716000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 01:57:45.861000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:04:03.323000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:05:59.380000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:10:55.137000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:12:45.074000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:13:14.171000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:16:49.817000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:21:36.533000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:30:35.974000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:37:37.664000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:45:49.057000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:48:58.895000+03:00"
+      ],
+      [
+        "publish_daily_digest_region",
+        "2026-11-30 02:54:58.933000+03:00"
       ]
     ],
     "waves_succeeded": 3,
@@ -2419,35 +3532,35 @@
         "max": 656.9530000000959
       },
       "digest": {
-        "n": 54,
-        "sec": 19318.78199999989,
+        "n": 84,
+        "sec": 32242.297999999835,
         "max": 1116.2810000000754
       },
       "other": {
-        "n": 498,
-        "sec": 1723.4829999954673,
+        "n": 746,
+        "sec": 1804.3429999930086,
         "max": 225.71899999992456
       }
     },
-    "last_success_ts": "2026-11-30 01:09:00.017000+03:00",
-    "last_publication_ts": "2026-11-30 01:07:46.979000+03:00"
+    "last_success_ts": "2026-11-30 02:57:00.047000+03:00",
+    "last_publication_ts": "2026-11-30 02:54:58.933000+03:00"
   },
   "budget": {
     "slots": 2,
-    "measured_sec": 12561.260438,
+    "measured_sec": 19058.170661,
     "night_sec": 26400.0,
     "window_sec": 26400.0,
     "capacity_sec": 52800.0,
-    "demand_sec": 25821.096451613488,
-    "load_pct": 48.90359176441949,
-    "needed_slots": 1,
-    "idle_tail_sec": 94.281438,
+    "demand_sec": 38744.61245161343,
+    "load_pct": 73.37994782502544,
+    "needed_slots": 2,
+    "idle_tail_sec": 159.237661,
     "classes": {
       "digest": {
-        "succeeded": 53,
-        "sec": 19318.718999999925,
+        "succeeded": 83,
+        "sec": 32242.23499999987,
         "max_sec": 1116.2810000000754,
-        "avg_sec": 364.5041320754703,
+        "avg_sec": 388.46066265060085,
         "lost": 0,
         "lost_sec": 0.0,
         "share_pct": 0.0
@@ -2518,7 +3631,7 @@
   },
   "paid": {
     "by_engine": {
-      "minimax": 96
+      "minimax": 126
     },
     "deepseek_by_label": {},
     "paid_total": 0,
@@ -2530,10 +3643,10 @@
     "reasons": {},
     "engines": {}
   },
-  "memory_free_mb": 2500,
+  "memory_free_mb": 3247,
   "digest_db": {
-    "regions": 53,
-    "publications": 263
+    "regions": 83,
+    "publications": 412
   },
   "gates": [
     {
@@ -2566,7 +3679,7 @@
     {
       "id": "digest",
       "title": "сборники сводки опубликованы",
-      "value": 53,
+      "value": 83,
       "expect": 84,
       "ok": false,
       "judged": true,
