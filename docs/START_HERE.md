@@ -2,16 +2,21 @@
 
 Если что-то в документации расходится с кодом — приоритет у кода и реальных конфигов сервера.
 
-**Два окружения.** Боевой контур **жив** (Ubuntu, systemd, SSH-доступ) — и
-параллельно идёт перенос на локальную машину владельца (Windows). Разделы
-0–9 ниже — про прод; **раздел 10 — про локальный стенд**. Полный план
-переезда — [`MIGRATION_TO_WINDOWS.md`](MIGRATION_TO_WINDOWS.md).
+**Одно окружение.** Боевой контур — **локальная машина владельца** (Windows,
+systemd заменён задачами планировщика): PostgreSQL, Redis, веб, воркеры и beat
+живут на ней. Старый Ubuntu-VPS **удалён 30.11**, SSH-доступа к нему больше
+нет. **Раздел 10 — про локальный стенд**; разделы 0–9 ниже описывают старую
+топологию и оставлены как справка (переезд описан в
+[`MIGRATION_TO_WINDOWS.md`](MIGRATION_TO_WINDOWS.md), актуальное состояние
+контура — в [`docs/ops/HOSTS.md`](ops/HOSTS.md)).
 
 ---
 
 ## Удалённый доступ к продакшену (важно для AI)
 
-**Только SSH** к хосту САРАФАН (`~/SETKA`): shell, git, systemd, логи, деплой. MCP-серверы в IDE для этого проекта **не используются** (см. **[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)**).
+Прод — **локальная машина владельца**: `127.0.0.1:8000`, задачи планировщика
+Windows, журналы в `logs/`. MCP-серверы в IDE для этого проекта **не
+используются** (см. **[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)**).
 
 ---
 
@@ -217,7 +222,10 @@ Invoke-WebRequest http://127.0.0.1:8000/metrics     -UseBasicParsing   # 200
 
 ### Что нужно помнить
 
-* **Пул Celery на Windows — `solo`.** Prefork падает с `WinError 5`
+* **Пул Celery на Windows — `threads`, а не `solo`.** Prefork падает с `WinError 5`,
+  а `solo` ещё и исполняет ETA-задачу в потоке таймера, забирая общий
+  event-loop (P253). Разбор — в комментарии `infra/windows/start-worker.ps1` и
+  в [`docs/AGENT_RUNTIME.md`](AGENT_RUNTIME.md) §5.
   (см. [`AGENT_RUNTIME.md`](AGENT_RUNTIME.md) §5).
 * **env-файл читает сам процесс** (`SETKA_ENV_FILES`), потому что на Windows
   нет systemd'овского `EnvironmentFile=`.
