@@ -169,12 +169,30 @@ generic (по темам: новости, объявления, культура
 
 ## 4. Применение миграции к боевой базе и откат
 
-**Применение (после слова владельца):**
+**Применение (после слова владельца).** Боевая база этой машины — `sarafan` на
+`127.0.0.1:5433`; пароль берётся из `config/local-stand.env` (в git его нет):
+
+```powershell
+$env:PGPASSWORD="<пароль из config/local-stand.env>"; $env:PGCLIENTENCODING="UTF8"
+& "C:\Program Files\PostgreSQL\17\bin\psql.exe" -h 127.0.0.1 -p 5433 -U setka `
+  -d sarafan -v ON_ERROR_STOP=1 `
+  -f database\migrations\120_mari_el_batch1_skeleton.sql
+```
+
+Затем — запись в журнал применённых миграций (как это делает
+`scripts/migrate.py`; на Windows его раннер, `sudo -u postgres psql -d setka`,
+не работает, поэтому книжку ведём вручную):
 
 ```sql
--- на боевой базе sarafan
-\i database/migrations/120_mari_el_batch1_skeleton.sql
+INSERT INTO applied_migrations (filename, sha256) VALUES
+  ('120_mari_el_batch1_skeleton.sql', '<sha256 файла>')
+ON CONFLICT (filename) DO UPDATE
+  SET sha256 = EXCLUDED.sha256, applied_at = CURRENT_TIMESTAMP;
 ```
+
+sha256 файла на момент мержа PR #1352:
+`65a0d2c3b1a7a60edf5aea684ce5e02df1d45c9ae55deae32887a933a508323f`
+(сверить: `Get-FileHash database\migrations\120_mari_el_batch1_skeleton.sql -Algorithm SHA256`).
 
 Миграция аддитивна и идемпотентна: повторное применение ничего не меняет.
 
