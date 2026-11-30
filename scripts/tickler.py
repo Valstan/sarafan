@@ -17,6 +17,13 @@
 
 `состояние` начинается с ✅ либо `~~` → строка историческая, будильник молчит.
 
+**Состояний у строки может быть несколько.** Обещание менялось — и каждое изменение
+лежало отдельным столбцом (так в будильнике уже накопилось: `| … | 🟡 ждать | ✅ сделано |`).
+Скрипт читает **все** столбцы состояния и считает строку выполненной, если **хотя бы
+один** из них закрыт (`✅`/`~~`): обещание, которое однажды исполнили, — это история,
+и звонить по нему нельзя. Иначе будильник звонит по давно сделанному (30.11.2026:
+пять строк со сдвинутой ✅-вердикцией в последнем столбце висели просроченными).
+
 **Проверка на замыкание** (рецепт #152): назвал дату в письме — сгрепай её
 обратно из будильника, иначе обещания не было.
 
@@ -36,11 +43,12 @@ import re
 import sys
 from datetime import date, timedelta
 from pathlib import Path
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Tuple
 
 TICKLER = Path(__file__).resolve().parents[1] / "docs" / "TICKLER.md"
 
-# Строка таблицы: | дата | что | кому | состояние | (пятый столбец не обязателен)
+# Строка таблицы: | дата | что | кому | состояние | (столбцов состояния может быть
+# несколько — см. docstring модуля).
 ROW = re.compile(
     r"^\|\s*(?P<due>\d{4}-\d{2}-\d{2})\s*\|"
     r"\s*(?P<what>[^|]*?)\s*\|"
@@ -48,36 +56,74 @@ ROW = re.compile(
     r"\s*(?P<state>[^|]*?)\s*\|"
 )
 
+CLOSED_PREFIX = ("✅", "~~")
+
+
+def split_cells(body: str) -> List[str]:
+    """Разрезать строку таблицы на столбцы. Экранированный пайп `\\|` — не граница."""
+    cells: List[str] = []
+    cur: List[str] = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body) and body[i + 1] == "|":
+            cur.append("|")
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
 
 class Item(NamedTuple):
     due: date
     what: str
     whom: str
     state: str
+    states: Tuple[str, ...] = ()
 
     @property
     def done(self) -> bool:
-        """Историческая строка: закрыта ✅ или зачёркнута."""
-        return self.state.startswith("✅") or self.state.startswith("~~")
+        """Историческая строка: закрыта ✅ или зачёркнута.
+
+        Закрытым считается любое состояние строки: обещание, которое исполнили
+        хотя бы раз, — это история, и будильник по нему молчит.
+        """
+        cells = self.states or (self.state,)
+        return any(c.strip().startswith(CLOSED_PREFIX) for c in cells)
 
 
 def parse(text: str) -> List[Item]:
     """Разобрать таблицу. Битую строку молча пропускаем — не роняем старт."""
     items: List[Item] = []
     for line in text.splitlines():
-        m = ROW.match(line.strip())
-        if not m:
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            continue
+        body = stripped[1:]
+        if body.rstrip().endswith("|"):
+            body = body.rstrip()[:-1]
+        cells = split_cells(body)
+        if len(cells) < 4:
             continue
         try:
-            due = date.fromisoformat(m.group("due"))
+            due = date.fromisoformat(cells[0])
         except ValueError:
             continue
+        states = [c for c in cells[3:] if c]
         items.append(
             Item(
                 due=due,
-                what=m.group("what").strip(),
-                whom=m.group("whom").strip(),
-                state=m.group("state").strip(),
+                what=cells[1],
+                whom=cells[2],
+                state=states[-1] if states else "",
+                states=tuple(states),
             )
         )
     return items

@@ -12,6 +12,18 @@
 индекса: как только он снова перерастёт `--max-bytes`, это значит, что закрытые
 записи не уезжают в историю.
 
+**Второй способ сломаться — тише.** Строка индекса по замыслу **указатель, а не
+отчёт** (D-097): номер · короткий симптом-якорь · ссылка на тело · тег старения.
+Но сессия, обновляющая запись, дописывает новый факт прямо в заголовок строки —
+он виден без чтения тела, — и указатель снова становится отчётом. 23.11.2026 индекс
+ужали ротацией до 29 781 Б, и за неделю он вернулся к 49 892 Б: у 68 из 70 записей
+состояние, которое переписали в строки, **уже было в теле** — индекс его дублировал.
+Гейт это не ловил: он считал строки, но не проверял, что строка осталась указателем.
+
+Поэтому здесь есть ещё одна проверка: **заголовок строки индекса не длиннее
+`MAX_TITLE_BYTES`**. Заголовок длиннее — это отчёт, а не указатель; красный гейт
+требует перенести состояние в тело записи.
+
     python scripts/pending_gate.py            # тихо, exit 0 — расхождений нет
     python scripts/pending_gate.py --verbose  # печатает счёт даже когда всё цело
 
@@ -33,11 +45,18 @@ HIST = ROOT / "docs" / "pending" / "CLOSED.md"
 BODIES = ROOT / "docs" / "pending"
 
 # Строка индекса: "- **P042** [заголовок](pending/P042-slug.md) · `⏱ …`"
-ENTRY = re.compile(r"^- \*\*(P\d{3})\*\* \[[^\]]*\]\((?:pending/)?(P\d{3}-[^)\s]+\.md)\)")
+ENTRY = re.compile(
+    r"^- \*\*(?P<num>P\d{3})\*\* \[(?P<title>[^\]]*)\]"
+    r"\((?:pending/)?(?P<fname>P\d{3}-[^)\s]+\.md)\)"
+)
 # Любая ссылка на тело записи — в том числе перекрёстная из прозы.
 LINK = re.compile(r"\]\((?:pending/)?(P\d{3}-[^)\s]+\.md)\)")
 
 DEFAULT_MAX_BYTES = 50 * 1024
+
+# Заголовок строки индекса — короткий симптом-якорь. Длиннее — значит в строке
+# поселилось состояние (отчёт), и её надо унести в тело записи.
+MAX_TITLE_BYTES = 240
 
 
 def index_entries(path: Path) -> List[str]:
@@ -51,8 +70,23 @@ def index_entries(path: Path) -> List[str]:
         m = ENTRY.match(line)
         if not m:
             continue
-        num, fname = m.group(1), m.group(2)
+        num, fname = m.group("num"), m.group("fname")
         out.append(fname if fname.startswith(num + "-") else f"!{num}:{fname}")
+    return out
+
+
+def index_titles(path: Path) -> List[tuple]:
+    """Заголовки строк индекса: (номер, текст заголовка).
+
+    Заголовок — то, что стоит в квадратных скобках: симптом-якорь. Если он
+    длинный, строка перестала быть указателем (см. docstring модуля).
+    """
+    out: List[tuple] = []
+    for line in path.read_text(encoding="utf-8").split("\n"):
+        m = ENTRY.match(line)
+        if not m:
+            continue
+        out.append((m.group("num"), m.group("title")))
     return out
 
 
@@ -121,6 +155,16 @@ def main() -> int:
             f"живой индекс {live_size} Б > потолка {args.max_bytes} Б — "
             "закрытые записи пора унести в docs/pending/CLOSED.md"
         )
+
+    # 6. строка индекса — указатель, а не отчёт: заголовок длиннее потолка
+    #    означает, что состояние записи снова влилось в индекс
+    for num, title in index_titles(LIVE):
+        tsize = len(title.encode("utf-8"))
+        if tsize > MAX_TITLE_BYTES:
+            problems.append(
+                f"строка индекса {num}: заголовок {tsize} Б > {MAX_TITLE_BYTES} Б — "
+                "указатель превратился в отчёт; перенеси состояние в тело записи"
+            )
 
     if problems:
         print("pending-gate: раскладка разошлась", file=sys.stderr)
