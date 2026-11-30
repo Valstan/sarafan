@@ -42,6 +42,7 @@ from modules.module_activity_notifier import notify_system_startup  # noqa: E402
 from web.api import (  # noqa: E402
     ad_cabinet,
     ad_crm,
+    ad_network,
     ad_outreach,
     advertiser_cabinet,
     auth,
@@ -227,6 +228,9 @@ app.include_router(templates_api.router, prefix="/api/templates", tags=["Message
 app.include_router(ad_cabinet.router, prefix="/api/ad-cabinet", tags=["Ad Cabinet"])
 app.include_router(ad_crm.router, prefix="/api/ad-crm", tags=["Ad CRM"])
 app.include_router(ad_outreach.router, prefix="/api/ad-outreach", tags=["Ad Outreach"])
+# Разбор предложенных постов сети (промт КАРМАНА #282): лента разбора, правила
+# сети, переписка с автором заявки. Операторская зона — префикс НЕ public.
+app.include_router(ad_network.router, prefix="/api/ad-network", tags=["Ad Network Triage"])
 # Кабинет рекламодателя (клиентская половина ad-CRM): зона роли advertiser,
 # изоляция «только своё» — фильтр client_id из сессии в каждом хендлере.
 app.include_router(advertiser_cabinet.router, prefix="/api/advertiser", tags=["Advertiser Cabinet"])
@@ -659,6 +663,12 @@ async def ad_client_detail_page(client_id: int, request: Request):
         "ad_client_detail.html",
         {"request": request, "client_id": client_id},
     )
+
+
+@app.get("/ad-network")
+async def ad_network_page(request: Request):
+    """Разбор предложенных постов сети: лента вердиктов, спорные случаи, правила."""
+    return templates.TemplateResponse("ad_network.html", {"request": request})
 
 
 @app.get("/broadcast")
