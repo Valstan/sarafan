@@ -350,13 +350,23 @@ def _mentions_region(text: str, index: Any) -> List[int]:
     return sorted(int(rid) for rid in mentioned)
 
 
-def district_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
+def district_marker_index(
+    regions: Dict[int, Any],
+    locality_index: Any = None,
+) -> Dict[int, List[str]]:
     """Маркеры района по его названию: region_id → список маркеров.
 
     Маркер — начало названия района: «ОПАРИНО - ИНФО» → «опари»,
     «МАЛМЫЖ - ИНФО» → «малмы», «УРЖУМ - ИНФО» → «уржум». Правило — то же, что в
     ``modules.donor_triage.district_markers``: общий префикс переживает падеж
     («Опаринского района» → «опари»).
+
+    **Название с дефисом.** «КИРОВО-ЧЕПЕЦК - ИНФО» разбирается по последнему
+    « - » → районная часть «КИРОВО-ЧЕПЕЦК», а маркеры проверяются на
+    **уникальность по сети**: «Кирово» носит ещё и tuzha с kirov_obl,
+    «Чепецк» — «Чепецкий» в falenki, и маркер, который носят двое, ничего не
+    различает. Если ни одно слово не уникально, берётся составной маркер
+    («киров чепец») — он называет район целиком (P269).
 
     **Зачем маркеры, а не все локалитеты.** Названия деревень совпадают в разных
     районах («Константиновка» есть и в Малмыжском, и в Альметьевском, и в
@@ -368,14 +378,15 @@ def district_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
     группа «…Кировская область» — материал на всю область, и объявлять её
     чужой другому району области нельзя.
     """
-    from modules.donor_triage import district_markers
+    from modules.donor_triage import unique_district_markers
 
+    markers = unique_district_markers(regions, locality_index)
     out: Dict[int, List[str]] = {}
     for region_id, region in regions.items():
         kind = str(getattr(region, "kind", "") or "raion")
         if kind != "raion":
             continue
-        out[int(region_id)] = list(district_markers(str(getattr(region, "name", "") or "")))
+        out[int(region_id)] = list(markers.get(int(region_id), []))
     return out
 
 
@@ -397,21 +408,45 @@ def area_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
     return out
 
 
+def _phrase_in_words(words: List[str], prefixes: List[str]) -> bool:
+    """Есть ли в словах подряд идущие слова, начинающиеся с этих префиксов.
+
+    Составной маркер («мари турек») требует **все** свои слова подряд:
+    иначе «Русский Турек» сошёл бы за «Мари-Турекский» (P269).
+    """
+    count = len(prefixes)
+    if not count or len(words) < count:
+        return False
+    for start in range(len(words) - count + 1):
+        if all(words[start + i].startswith(prefixes[i]) for i in range(count)):
+            return True
+    return False
+
+
 def mentions_district_marker(
     text: str,
     markers_by_region: Dict[int, List[str]],
 ) -> List[int]:
-    """Какие районы названы в тексте **по маркеру района**."""
+    """Какие районы названы в тексте **по маркеру района**.
+
+    Маркер бывает двух видов: слово («услон») и составной («мари турек»).
+    Слово сверяется по началу (5 букв), составной — по всем своим словам
+    подряд.
+    """
     import re
 
-    words = re.split(r"[^0-9a-zа-я]+", (text or "").lower().replace("ё", "е"))
+    words = [w for w in re.split(r"[^0-9a-zа-я]+", (text or "").lower().replace("ё", "е")) if w]
     stems = {w[:5] for w in words if len(w) >= 4}
-    if not stems:
-        return []
     found: List[int] = []
     for region_id, markers in (markers_by_region or {}).items():
-        if any(marker in stems for marker in markers):
-            found.append(int(region_id))
+        for marker in markers:
+            if " " in marker:
+                matched = _phrase_in_words(words, marker.split(" "))
+            else:
+                matched = marker in stems
+            if matched:
+                found.append(int(region_id))
+                break
     return sorted(found)
 
 
@@ -705,7 +740,7 @@ async def audit_region_donors(
 
     districts = await load_region_districts(session, api_call)
     locality_index = build_locality_index(regions, await _region_configs(session))
-    markers = district_marker_index(regions)
+    markers = district_marker_index(regions, locality_index)
     area_markers = area_marker_index(regions)
 
     # VK-данные групп: city + description одним батчем на все регионы разом.
@@ -824,7 +859,7 @@ async def classify_candidates(
     region_ids_by_code = {str(r.code): int(r.id) for r in regions.values()}
     districts = await load_region_districts(session, api_call)
     locality_index = build_locality_index(regions, await _region_configs(session))
-    markers = district_marker_index(regions)
+    markers = district_marker_index(regions, locality_index)
     area_markers = area_marker_index(regions)
     own = districts.get(region_code) or region_district(region_code, str(region.name or ""))
 
@@ -905,7 +940,7 @@ async def annotate_outside_sources(
     region_ids_by_code = {str(r.code): int(r.id) for r in regions.values()}
     districts = await load_region_districts(session, api_call)
     locality_index = build_locality_index(regions, await _region_configs(session))
-    markers = district_marker_index(regions)
+    markers = district_marker_index(regions, locality_index)
     area_markers = area_marker_index(regions)
     own = districts.get(region_code) or region_district(region_code, str(region.name or ""))
 

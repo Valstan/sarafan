@@ -369,6 +369,143 @@ def test_mentions_district_marker():
     assert mentions_district_marker("", markers) == []
 
 
+# ---------------------------------------------------------------------------
+# Район с дефисом в названии (P269)
+# ---------------------------------------------------------------------------
+
+#: Сеть с районами, у которых в названии есть дефис, и с соседями, которые
+#: носят те же ключи: «Кирово» (область и tuzha), «Чепецкий» (falenki),
+#: «Камские Поляны» (nizhnekamsk), «Устиново» (rybnaya_sloboda).
+HYPHEN_REGIONS = {
+    38: SimpleNamespace(code="chepetsk", name="КИРОВО-ЧЕПЕЦК - ИНФО", kind="raion"),
+    70: SimpleNamespace(code="kamsko_ustinsky", name="КАМСКО-УСТИНСКИЙ - ИНФО", kind="raion"),
+    63: SimpleNamespace(code="laishevo", name="ЛАИШЕВО - ИНФО", kind="raion"),
+    39: SimpleNamespace(code="falenki", name="ФАЛЁНКИ - ИНФО", kind="raion"),
+    66: SimpleNamespace(code="nizhnekamsk", name="НИЖНЕКАМСК - ИНФО", kind="raion"),
+    59: SimpleNamespace(code="rybnaya_sloboda", name="РЫБНАЯ СЛОБОДА - ИНФО", kind="raion"),
+    5: SimpleNamespace(code="ur", name="УРЖУМ - ИНФО", kind="raion"),
+    19: SimpleNamespace(code="tuzha", name="Тужа, Кировская область", kind="raion"),
+    21: SimpleNamespace(code="kirov_obl", name="КИРОВСКАЯ ОБЛАСТЬ - ИНФО", kind="oblast"),
+}
+
+
+def _hyphen_index():
+    """Индекс локалитетов сети — как в бою (``build_locality_index``)."""
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    for rid, region in HYPHEN_REGIONS.items():
+        index.add_region(rid, region.name)
+    index.add_locality(39, "Чепецкий")
+    index.add_locality(66, "Камские Поляны")
+    index.add_locality(59, "Устиново")
+    index.add_locality(5, "Русский Турек")
+    return index
+
+
+def test_hyphenated_district_gets_its_own_marker():
+    """Район с дефисом получает маркер, который называет **его** район.
+
+    «Кирово-Чепецк» разбирается по последнему « - » → «КИРОВО-ЧЕПЕЦК», но
+    «Кирово» носят ещё tuzha с kirov_obl, а «Чепецк» — «Чепецкий» в
+    falenki: слово-маркером тут быть не может. Остаётся составной маркер —
+    он называет район целиком.
+    """
+    markers = district_marker_index(HYPHEN_REGIONS, _hyphen_index())
+    assert markers[38] == ["киров чепец"]
+    assert markers[70] == ["камск устин"]
+    # Район без дефиса — маркер прежний.
+    assert markers[63] == ["лаише"]
+    assert markers[66] == ["нижне"]
+
+
+def test_shared_marker_does_not_make_a_group_foreign():
+    """Неуникальный маркер не роняет вердикт в «чужой».
+
+    «Камское море» — озеро в Лайшевском районе. Старый маркер «камск» ловил
+    его как «чужой район kamsko_ustinsky», хотя «Камск» носят ещё «Камский»
+    (pestretsy) и «Камские Поляны» (nizhnekamsk). Теперь маркер выключен —
+    и вердикт остаётся «не знаю», а не «чужой» по ошибке.
+    """
+    laishevo = region_district("laishevo", "ЛАИШЕВО - ИНФО")
+    ids_by_code = {r.code: rid for rid, r in HYPHEN_REGIONS.items()}
+    index = _hyphen_index()
+
+    verdict = classify_group(
+        VKPlace(),
+        own=laishevo,
+        own_region_id=63,
+        region_ids_by_code=ids_by_code,
+        locality_index=index,
+        group_name="Камское море",
+        district_markers=district_marker_index(HYPHEN_REGIONS, index),
+        area_markers=area_marker_index(HYPHEN_REGIONS),
+    )
+    assert verdict.verdict == VERDICT_UNKNOWN
+
+
+def test_compound_marker_names_the_district_and_not_the_ambiguous_word():
+    """Составной маркер ловит «Мари-Турек», но не «Русский Турек».
+
+    «Турек» делит ключ с «Русский Турек» (ur) — словом-маркером он быть не
+    может. Составной маркер «мари турек» требует **все** свои слова подряд,
+    поэтому чужая деревня «Русский Турек» за наш район не проходит.
+    """
+    regions = dict(HYPHEN_REGIONS)
+    regions[900] = SimpleNamespace(code="mari_tureksky", name="МАРИ-ТУРЕКСКИЙ - ИНФО", kind="raion")
+    index = _hyphen_index()
+    index.add_region(900, "МАРИ-ТУРЕКСКИЙ - ИНФО")
+    index.add_locality(900, "Мари-Турек")
+
+    markers = district_marker_index(regions, index)
+    assert markers[900] == ["мари турек"]
+    assert mentions_district_marker("Мари-Турек", markers) == [900]
+    assert mentions_district_marker("Мари-Турекский район", markers) == [900]
+    assert mentions_district_marker("Русский Турек", markers) == []
+    assert mentions_district_marker("Турек", markers) == []
+
+
+def test_multi_district_rule_sees_our_marker():
+    """Правило многорайонного донора (P236) видит и наш маркер.
+
+    «Мари-Турек» + «Уржум» — группа честно многорайонная: вердикт «не знаю»,
+    решение за человеком. Раньше наш маркер не виден был вовсе, и такая
+    группа считалась однородной.
+    """
+    regions = dict(HYPHEN_REGIONS)
+    regions[900] = SimpleNamespace(code="mari_tureksky", name="МАРИ-ТУРЕКСКИЙ - ИНФО", kind="raion")
+    index = _hyphen_index()
+    index.add_region(900, "МАРИ-ТУРЕКСКИЙ - ИНФО")
+    index.add_locality(900, "Мари-Турек")
+    markers = district_marker_index(regions, index)
+    ids_by_code = {r.code: rid for rid, r in regions.items()}
+
+    own = region_district(
+        "mari_tureksky",
+        "МАРИ-ТУРЕКСКИЙ - ИНФО",
+        raion="Мари-Турекский район",
+        oblast="Республика Марий Эл",
+    )
+    place = VKPlace(
+        city_id=14188,
+        title="Подосиновец",
+        raion="Подосиновский район",
+        oblast="Кировская область",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=own,
+        own_region_id=900,
+        region_ids_by_code=ids_by_code,
+        locality_index=index,
+        group_name="Мари-Турек и Уржум",
+        district_markers=markers,
+    )
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert "многорайонная" in verdict.reason
+
+
 def test_place_key_survives_case_and_padeg():
     assert place_key("Опаринский район") == place_key("Опарино")
     assert place_key("ОПАРИНО") == place_key("Опарино")

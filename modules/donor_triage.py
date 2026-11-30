@@ -37,7 +37,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter, defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 #: Темы, у которых есть слот в beat-расписании (см.
 #: ``scripts/restore_silenced_categories.py``): донор в такой теме публикуется.
@@ -169,28 +169,212 @@ _NOT_DISTRICT_WORDS = (
     "город",
 )
 
+#: Разделитель районной части в названии региона — дефис **с пробелами**.
+#: Дефис внутри названия района («МАРИ-ТУРЕКСКИЙ», «КИРОВО-ЧЕПЕЦК») разделителем
+#: не является: резать по нему нельзя, иначе район теряет маркер (P269).
+_DISTRICT_SEP_RE = re.compile(r"\s+-\s+")
+
+
+def district_part(region_name: Optional[str]) -> str:
+    """Районная часть названия региона — то, что называет наш район.
+
+    Название региона начинается с названия района («ТУЖА, Кировская область»,
+    «ЛАИШЕВО - ИНФО»), дальше идёт либо суффикс «- ИНФО», либо область.
+    Суффикс отделяем по **последнему** разделителю « - »: дефис внутри
+    названия района («КИРОВО-ЧЕПЕЦК») разделителем не является, и резать по
+    первому дефису нельзя — так «МАРИ-ТУРЕКСКИЙ - ИНФО» терял половину
+    названия и маркер района (P269).
+
+    «ТУЖА, Кировская область» → «ТУЖА»: запятая отделяет район от области.
+    """
+    text = (region_name or "").strip()
+    if not text:
+        return ""
+    separators = list(_DISTRICT_SEP_RE.finditer(text))
+    if separators:
+        text = text[: separators[-1].start()]
+    return text.split(",")[0].strip()
+
+
+def district_words(region_name: Optional[str]) -> List[str]:
+    """Значимые слова районной части названия региона.
+
+    Без слов-мусора («инфо», «группа») и без слов «не район» («район»,
+    «область»): они не называют район и только засоряли бы разбор.
+    """
+    words: List[str] = []
+    for word in norm_text(district_part(region_name)).split():
+        if word in _NOISE_WORDS or word in _NOT_DISTRICT_WORDS:
+            continue
+        words.append(word)
+    return words
+
 
 def district_markers(region_name: Optional[str]) -> List[str]:
     """Маркеры района по его названию: «ВЕРХНИЙ УСЛОН - ИНФО» → «услон».
 
-    Название региона в этом проекте начинается с названия района
-    («ТУЖА, Кировская область», «ЛАИШЕВО - ИНФО»), поэтому district-часть —
-    всё до первого «-» или «,». Из неё берутся **начала слов** (5 букв):
-    они одинаковы в именительном и прилагательном падеже («Елабуга» /
+    Берутся **начала всех значимых слов** районной части (по 5 букв): они
+    одинаковы в именительном и прилагательном падеже («Елабуга» /
     «Елабужского района»), поэтому описание вида «... Верхнеуслонского
-    муниципального района» узнаёт свой район.
+    муниципального района» узнаёт свой район. Раньше районная часть
+    обрезалась по первому дефису, и название с дефисом внутри («МАРИ-ТУРЕКСКИЙ
+    - ИНФО») теряло маркер вовсе — отсюда и «все слова», а не первое (P269).
 
     Типовые слова («верхний», «нижний», «малые») в маркер не идут: они
     принадлежат десяткам наших районов и только засоряли бы разбор.
     """
-    head = (region_name or "").split("-")[0].split(",")[0]
-    markers: List[str] = []
-    for word in norm_text(head).split():
-        if word in _NOISE_WORDS or word in _NOT_DISTRICT_WORDS:
+    return [word[:_MARKER_LEN] for word in district_words(region_name) if len(word) >= _MARKER_LEN]
+
+
+def district_compound_marker(region_name: Optional[str]) -> str:
+    """Составной маркер района: «МАРИ-ТУРЕКСКИЙ - ИНФО» → «мари турек».
+
+    Нужен там, где слово-маркер **не уникально**: «Турек» — общий ключ с
+    «Русский Турек» (ur), и словом-маркером быть не может, а назвать район
+    надо (P269). Составной маркер называет район целиком («мари турек»),
+    поэтому чужим быть не может.
+
+    Пустая строка — в названии меньше двух значимых слов: составной маркер
+    тогда не отличается от обычного.
+    """
+    words = district_words(region_name)
+    if len(words) < 2:
+        return ""
+    return " ".join(word[:_MARKER_LEN] for word in words)
+
+
+def _region_words(region_name: Optional[str], localities: Iterable[str]) -> List[str]:
+    """Все значимые слова региона: название + локалитеты.
+
+    Ровно то, что видит ``LocalityIndex``: по тем словам сверяется название
+    группы, и по ним же проверяется уникальность маркера.
+    """
+    words = [w for w in norm_text(region_name or "").split() if w not in _NOISE_WORDS]
+    for locality in localities:
+        words.extend(w for w in norm_text(str(locality or "")).split() if w not in _NOISE_WORDS)
+    return words
+
+
+def _region_claims(
+    regions: Dict[int, Any],
+    locality_index: Optional["LocalityIndex"] = None,
+) -> Dict[str, Set[int]]:
+    """Кто занимает каждый ключ (первые четыре буквы слова).
+
+    Ключи берутся из ``LocalityIndex`` — того же, по которому сверяется
+    название группы. Иначе проверка уникальности смотрела бы на другую
+    сеть, чем разбор, и маркер, общий у двух районов, прошёл бы как
+    уникальный.
+
+    Ключ — тот же, что у ``stem``: падеж не должен ломать сопоставление, но
+    и различать районы ключ в четыре буквы не может — именно поэтому «Турек»
+    и «Русский Турек» делят один ключ.
+    """
+    owners: Dict[str, Set[int]] = defaultdict(set)
+    if locality_index is not None:
+        for key, bucket in locality_index.stem_owners().items():
+            owners[key].update(bucket)
+        return owners
+    for region_id, region in regions.items():
+        words = _region_words(str(getattr(region, "name", "") or ""), [])
+        for word in words:
+            if len(word) >= _KEY_LEN:
+                owners[stem(word)].add(int(region_id))
+    return owners
+
+
+def _phrase_holds(words: List[str], prefixes: List[str]) -> bool:
+    """Есть ли в словах подряд идущие слова, начинающиеся с этих префиксов."""
+    count = len(prefixes)
+    if not count or len(words) < count:
+        return False
+    for start in range(len(words) - count + 1):
+        if all(words[start + i].startswith(prefixes[i]) for i in range(count)):
+            return True
+    return False
+
+
+def _network_phrases(
+    regions: Dict[int, Any],
+    locality_index: Optional["LocalityIndex"] = None,
+) -> Dict[int, List[List[str]]]:
+    """Фразы всей сети: районная часть названия + локалитеты, по словам.
+
+    Берутся из ``LocalityIndex`` — той же сети, по которой идёт разбор
+    названия группы. Иначе составной маркер мог бы считаться уникальным
+    из-за того, что чужой район в проверку не попал.
+    """
+    out: Dict[int, List[List[str]]] = defaultdict(list)
+    if locality_index is not None:
+        for region_id, name in locality_index.names_by_region.items():
+            words = norm_text(district_part(name)).split()
+            if words:
+                out[int(region_id)].append(words)
+        for region_id, localities in locality_index.by_region.items():
+            for locality in localities:
+                words = norm_text(str(locality or "")).split()
+                if words:
+                    out[int(region_id)].append(words)
+        return out
+    for region_id, region in regions.items():
+        words = norm_text(district_part(str(getattr(region, "name", "") or ""))).split()
+        if words:
+            out[int(region_id)].append(words)
+    return out
+
+
+def unique_district_markers(
+    regions: Dict[int, Any],
+    locality_index: Optional["LocalityIndex"] = None,
+) -> Dict[int, List[str]]:
+    """Маркеры района по названию **с проверкой уникальности по сети**.
+
+    **Зачем проверка.** Маркер — это правило «название группы называет наш
+    район». Если тот же маркер (или тот же ключ) носит и другой район,
+    маркер ничего не различает: группа чужого района уедет не в «чужой», а
+    в «не знаю» — или, что хуже, в «чужой» по ошибке. Тогда такой маркер
+    выключается целиком: лучше «не знаю», чем «чужой» по ошибке (P269).
+
+    **Что проверяется.**
+    * маркер не совпадает с маркером другого региона;
+    * маркер не совпадает с **общим ключом** другого района — пример из
+      P269: «Турек» делит ключ с «Русский Турек» (ur).
+
+    **Что с составным маркером.** Если ни один слово-маркер не уникален,
+    берётся составной маркер района («мари турек»): он называет район
+    целиком, поэтому чужим быть не может. Он тоже проверяется — на
+    совпадение с такой же последовательностью слов у другого района.
+
+    **Чего проверка не трогает.** Районы, в названии которых **нет дефиса**,
+    оставляют маркеры как были: правило «название называет чужой район»
+    должно работать как работало, а не «поправиться» (P269). Проверка
+    включается там, где маркеры изменились из-за разбора названия.
+    """
+    claims = _region_claims(regions, locality_index)
+    phrases = _network_phrases(regions, locality_index)
+    out: Dict[int, List[str]] = {}
+    for region_id, region in regions.items():
+        name = str(getattr(region, "name", "") or "")
+        candidates = district_markers(name)
+        if "-" not in district_part(name):
+            out[int(region_id)] = candidates
             continue
-        if len(word) >= _MARKER_LEN:
-            markers.append(word[:_MARKER_LEN])
-    return markers
+        # Название с дефисом: слово-маркер сам по себе районы не различает
+        # («Кирово» — город области, «Камск» — «Камские Поляны» в nizhnekamsk),
+        # поэтому маркеры проверяются на уникальность по сети.
+        unique = [
+            marker for marker in candidates if claims.get(stem(marker), set()) <= {int(region_id)}
+        ]
+        if not unique:
+            compound = district_compound_marker(name)
+            if compound and not any(
+                other_id != int(region_id)
+                and any(_phrase_holds(words, compound.split(" ")) for words in other_phrases)
+                for other_id, other_phrases in phrases.items()
+            ):
+                unique = [compound]
+        out[int(region_id)] = unique
+    return out
 
 
 class LocalityIndex:
@@ -211,6 +395,16 @@ class LocalityIndex:
         self._stems: Dict[str, Dict[int, str]] = defaultdict(dict)
         #: регион → его НП (исходные названия)
         self.by_region: Dict[int, List[str]] = defaultdict(list)
+        #: регион → его название (как в таблице регионов)
+        self.names_by_region: Dict[int, str] = {}
+
+    def stem_owners(self) -> Dict[str, Set[int]]:
+        """Кто занимает каждый ключ (первые четыре буквы слова).
+
+        Ключ — единица сопоставления проекта: падеж его не ломает, а вот
+        два района с одним ключом различаются уже только полным названием.
+        """
+        return {key: set(bucket) for key, bucket in self._stems.items()}
 
     def _add_word(self, region_id: int, word: str, label: str) -> None:
         if word in _NOISE_WORDS:
@@ -220,6 +414,7 @@ class LocalityIndex:
 
     def add_region(self, region_id: int, name: Optional[str]) -> None:
         """Добавить название региона (оно тоже работает как локалитет)."""
+        self.names_by_region[int(region_id)] = str(name or "")
         for word in norm_text(name).split():
             self._add_word(region_id, word, word)
 
