@@ -730,6 +730,101 @@ def scan_suggested_ads():
         return {"success": False, "timestamp": datetime.now().isoformat(), "error": str(e)}
 
 
+@app.task(name="tasks.celery_app.triage_ad_network")
+def triage_ad_network():
+    """Разбор накопившихся предложенных постов нейросетью (промт КАРМАНА #282).
+
+    Каждая предложка — платный вызов модели, поэтому за прогон берётся порция
+    (``AD_NETWORK_TRIAGE_BATCH``, по умолчанию 30), а старые идут первыми:
+    backlog важнее свежего. Разбор идёт без участия человека — иначе очередь
+    продолжает расти, а именно это и было причиной задания.
+
+    Спорные случаи (исход ``hold``) не трогаются: они ждут человека в ленте
+    разбора (``/ad-network``).
+    """
+    logger.info("=" * 80)
+    logger.info("Ad network triage: разбираю накопившиеся предложки...")
+    logger.info("=" * 80)
+
+    try:
+        from database.connection import AsyncSessionLocal
+        from modules.ad_network import triage as triage_mod
+
+        batch = triage_mod.batch_size()
+
+        async def _run():
+            async with AsyncSessionLocal() as session:
+                return await triage_mod.triage_pending(session, limit=batch)
+
+        result = run_coro(_run())
+        logger.info("ad network triage done: %s", result)
+        return {
+            "success": True,
+            "timestamp": datetime.now().isoformat(),
+            "stats": result,
+        }
+    except Exception as e:
+        logger.error(f"triage_ad_network failed: {e}", exc_info=True)
+        return {"success": False, "timestamp": datetime.now().isoformat(), "error": str(e)}
+
+
+@app.task(name="tasks.celery_app.ad_network_dialog_step")
+def ad_network_dialog_step():
+    """Шаг переписки с авторами рекламных заявок (промт КАРМАНА #282).
+
+    Читает ответы авторов и доводит диалоги до вывода «оплачивает / не
+    оплачивает». Молчание движка — не отказ автору: диалог просто ждёт следующего
+    прогона.
+    """
+    try:
+        from database.connection import AsyncSessionLocal
+        from modules.ad_network import dialog as dialog_mod
+
+        async def _run():
+            async with AsyncSessionLocal() as session:
+                return await dialog_mod.run_pending_dialogues(session)
+
+        result = run_coro(_run())
+        logger.info("ad network dialog step done: %s", result)
+        return {
+            "success": True,
+            "timestamp": datetime.now().isoformat(),
+            "stats": result,
+        }
+    except Exception as e:
+        logger.error(f"ad_network_dialog_step failed: {e}", exc_info=True)
+        return {"success": False, "timestamp": datetime.now().isoformat(), "error": str(e)}
+
+
+@app.task(name="tasks.celery_app.distill_ad_network_rules")
+def distill_ad_network_rules():
+    """Обобщить правки оператора по разбору в правила сети (ADR-0005).
+
+    Правила **предлагаются**: новое правило попадает в файл правил с маркером
+    ``[proposed]`` и в промпт не идёт, пока оператор его не примет. Авто-применение
+    выученного — худшее из возможных решений (правило действует на весь поток
+    предложек).
+    """
+    try:
+        from database.connection import AsyncSessionLocal
+        from modules.ad_network import distill as distill_mod
+
+        async def _run():
+            async with AsyncSessionLocal() as session:
+                return await distill_mod.distill(session)
+
+        result = run_coro(_run())
+        logger.info("ad network distill done: %s", result.get("reason"))
+        return {
+            "success": bool(result.get("ok")),
+            "timestamp": datetime.now().isoformat(),
+            "stats": result,
+        }
+    except Exception as e:
+        logger.error(f"distill_ad_network_rules failed: {e}", exc_info=True)
+        return {"success": False, "timestamp": datetime.now().isoformat(), "error": str(e)}
+
+
 @app.task(name="tasks.celery_app.notify_max_new_ads")
 def notify_max_new_ads():
     """Разослать карточки новых рекламных заявок в MAX (бот «САРАФАН»).
@@ -2249,6 +2344,35 @@ app.conf.beat_schedule = {
             "expires": 1500,
             "catchup": False,
         },
+    },
+    # Разбор накопившихся предложенных постов нейросетью (промт КАРМАНА #282).
+    # X:12/X:42 — после сканов предложки (:25/:55) и ЛС (:05/:35), чтобы свежие
+    # заявки попадали в разбор в том же окне. Порция за прогон ограничена:
+    # каждая предложка — платный вызов модели (env AD_NETWORK_TRIAGE_BATCH).
+    "triage-ad-network": {
+        "task": "tasks.celery_app.triage_ad_network",
+        "schedule": crontab(minute="12,42", hour="7-23"),
+        "options": {
+            "expires": 1200,
+            "catchup": False,
+        },
+    },
+    # Шаг переписки с авторами рекламных заявок: читаем ответы и доводим
+    # диалоги до вывода «оплачивает / не оплачивает». X:20/X:50.
+    "ad-network-dialog-step": {
+        "task": "tasks.celery_app.ad_network_dialog_step",
+        "schedule": crontab(minute="20,50", hour="7-23"),
+        "options": {
+            "expires": 1200,
+            "catchup": False,
+        },
+    },
+    # Обобщение правок оператора по разбору в правила сети — раз в неделю
+    # (понедельник 04:20). Правила только предлагаются (ADR-0005).
+    "ad-network-distill-weekly": {
+        "task": "tasks.celery_app.distill_ad_network_rules",
+        "schedule": crontab(minute=20, hour=4, day_of_week=1),
+        "options": {"expires": 6 * 3600, "catchup": False},
     },
     # Карточки новых рекламных заявок в MAX (бот «САРАФАН») — X:20/50, сразу после
     # обоих сканов (предложка :25/:55, ЛС :05/:35). Канал не настроен → no-op.

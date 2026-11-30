@@ -1,0 +1,379 @@
+{% extends "base.html" %}
+
+{% block title %}Разбор предложек сети - SETKA{% endblock %}
+{% block nav_ad_network %}active{% endblock %}
+{% block nav_section_content %}active{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <div>
+                <h1 class="mb-1"><i class="bi bi-inbox"></i> Разбор предложек сети</h1>
+                <p class="text-muted mb-0">
+                    Предложенные посты разбирает нейросеть по файлу правил
+                    (<code>rules/ad_network.md</code>): рекламная заявка — в переписку с автором,
+                    мусор — сразу в отказ, обычный пост — по общим правилам.
+                    Здесь только спорные случаи и переписки.
+                </p>
+            </div>
+            <div class="btn-group">
+                <button class="btn btn-outline-secondary" onclick="loadAll()">
+                    <i class="bi bi-arrow-clockwise"></i> Обновить
+                </button>
+                <button class="btn btn-primary" onclick="runTriage()" id="run-btn">
+                    <i class="bi bi-play"></i> Разобрать накопившиеся
+                </button>
+            </div>
+        </div>
+        <div id="summary" class="mb-4"></div>
+    </div>
+</div>
+
+<ul class="nav nav-tabs mb-3">
+    <li class="nav-item"><a class="nav-link active" data-bs-toggle="tab" href="#tab-feed">Лента разбора</a></li>
+    <li class="nav-item"><a class="nav-link" data-bs-toggle="tab" href="#tab-rules">Правила сети</a></li>
+</ul>
+
+<div class="tab-content">
+    <div class="tab-pane fade show active" id="tab-feed">
+        <div class="mb-3 d-flex gap-2 flex-wrap">
+            <select class="form-select form-select-sm w-auto" id="state-filter" onchange="loadFeed()">
+                <option value="">Спорные (ждёт человека)</option>
+                <option value="dialogue">Переписка</option>
+                <option value="pays">Оплачивает</option>
+                <option value="declines">Не оплачивает</option>
+                <option value="trash">Отклонено как мусор</option>
+                <option value="regular">Обычный пост</option>
+            </select>
+            <label class="form-check form-switch d-flex align-items-center gap-2 small">
+                <input class="form-check-input mt-0" type="checkbox" id="include-decided">
+                <span class="form-check-label">Показать решённые</span>
+            </label>
+        </div>
+        <div id="feed">
+            <div class="text-center py-5 text-muted"><div class="spinner-border" role="status"></div></div>
+        </div>
+    </div>
+
+    <div class="tab-pane fade" id="tab-rules">
+        <div class="card mb-3">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <div>
+                        <h5 class="mb-1">Выученные правила</h5>
+                        <div class="small text-muted" id="rules-meta"></div>
+                    </div>
+                    <div class="btn-group">
+                        <button class="btn btn-sm btn-outline-secondary" onclick="distillRules()">
+                            Обобщить правки
+                        </button>
+                    </div>
+                </div>
+                <div class="input-group input-group-sm mb-2">
+                    <input type="text" class="form-control" id="new-rule"
+                           placeholder="Новое правило разбора — одной строкой">
+                    <button class="btn btn-outline-primary" onclick="addRule()">Добавить</button>
+                </div>
+                <div id="rules-list"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+const OUTCOME_LABELS = {
+    ad_request: 'рекламная заявка',
+    trash: 'мусор',
+    regular: 'обычный пост',
+    hold: 'ждёт человека'
+};
+const STATE_LABELS = {
+    pending: 'ждёт разбора',
+    dialogue: 'переписка',
+    pays: 'оплачивает',
+    declines: 'не оплачивает',
+    trash: 'отклонено как мусор',
+    regular: 'обычный пост',
+    hold: 'ждёт человека',
+    banned: 'автор в бане'
+};
+
+function esc(value) {
+    return String(value === null || value === undefined ? '' : value)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function stateBadge(state) {
+    const cls = {
+        hold: 'text-bg-warning', dialogue: 'text-bg-info', pays: 'text-bg-success',
+        declines: 'text-bg-secondary', trash: 'text-bg-danger', regular: 'text-bg-light'
+    }[state] || 'text-bg-light';
+    return `<span class="badge ${cls}">${esc(STATE_LABELS[state] || state || '—')}</span>`;
+}
+
+function verdictBlock(item) {
+    const v = item.verdict;
+    if (!v) return '<div class="small text-muted">вердикта нет</div>';
+    const conf = v.confidence === null || v.confidence === undefined ? '' : ` · уверенность ${v.confidence}%`;
+    return `<div class="small">
+        <strong>${esc(OUTCOME_LABELS[v.outcome] || v.outcome)}</strong>${esc(conf)}<br>
+        <span class="text-muted">${esc(v.reason || 'без причины')}</span>
+    </div>`;
+}
+
+function card(item) {
+    const id = item.id;
+    const author = item.author_name || 'автор неизвестен';
+    const post = item.vk_post_url
+        ? `<a href="${esc(item.vk_post_url)}" target="_blank">пост в VK</a>`
+        : 'пост без ссылки';
+    return `
+    <div class="card mb-3" id="card-${id}">
+        <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start mb-2">
+                <div>
+                    <div class="fw-semibold">${esc(author)} ${stateBadge(item.state)}</div>
+                    <div class="small text-muted">${esc(item.community_name || '')} · ${post} ·
+                        ${esc(item.detected_at || '')}</div>
+                </div>
+            </div>
+            <p class="mb-2" style="white-space: pre-wrap">${esc((item.text_snapshot || '').slice(0, 1200))}</p>
+            <div class="mb-2">${verdictBlock(item)}</div>
+            <div class="btn-group btn-group-sm">
+                <button class="btn btn-outline-secondary" onclick="setVerdict(${id}, 'ad_request')">Заявка</button>
+                <button class="btn btn-outline-secondary" onclick="setVerdict(${id}, 'trash')">Мусор</button>
+                <button class="btn btn-outline-secondary" onclick="setVerdict(${id}, 'regular')">Обычный</button>
+                <button class="btn btn-outline-secondary" onclick="setVerdict(${id}, 'hold')">Спорный</button>
+                <button class="btn btn-outline-danger" onclick="banAuthor(${id})">Бан автору</button>
+                <button class="btn btn-outline-primary" onclick="openCard(${id})">Карточка и переписка</button>
+            </div>
+            <div class="mt-2 small" id="card-result-${id}"></div>
+            <div class="mt-2" id="dialog-${id}"></div>
+        </div>
+    </div>`;
+}
+
+async function loadFeed() {
+    const box = document.getElementById('feed');
+    box.innerHTML = '<div class="text-center py-5 text-muted"><div class="spinner-border" role="status"></div></div>';
+    const state = document.getElementById('state-filter').value;
+    const includeDecided = document.getElementById('include-decided').checked;
+    const params = new URLSearchParams({ limit: '100' });
+    if (state) params.set('state', state);
+    if (includeDecided) params.set('include_decided', 'true');
+    try {
+        const response = await fetch('/api/ad-network/feed?' + params.toString());
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        const items = data.items || [];
+        if (!items.length) {
+            box.innerHTML = '<div class="alert alert-success mb-0">Спорных случаев нет — всё разобрано.</div>';
+            return;
+        }
+        box.innerHTML = items.map(card).join('');
+    } catch (e) {
+        box.innerHTML = `<div class="alert alert-danger mb-0">ошибка загрузки: ${esc(e.message)}</div>`;
+    }
+}
+
+async function loadStats() {
+    const box = document.getElementById('summary');
+    try {
+        const response = await fetch('/api/ad-network/stats');
+        const data = await response.json();
+        const byState = data.by_state || {};
+        const parts = Object.entries(byState).map(
+            ([k, v]) => `<span class="badge text-bg-light">${esc(STATE_LABELS[k] || k)}: ${v}</span>`
+        ).join(' ');
+        box.innerHTML = `<div class="d-flex gap-2 flex-wrap align-items-center">
+            ${parts}
+            <span class="badge text-bg-warning">авторов в бане: ${data.banned_authors || 0}</span>
+        </div>`;
+    } catch (e) {
+        box.innerHTML = '';
+    }
+}
+
+async function loadRules() {
+    const box = document.getElementById('rules-list');
+    try {
+        const response = await fetch('/api/ad-network/rules');
+        const data = await response.json();
+        document.getElementById('rules-meta').textContent =
+            `файл правил: ${data.learned_file} · база ${data.base_chars} симв. (версия ${data.base_version}) · `
+            + `предложено ${(data.learned_state || {}).proposed || 0}, принято ${(data.learned_state || {}).approved || 0}`;
+        const rules = data.rules || [];
+        if (!rules.length) {
+            box.innerHTML = '<div class="small text-muted">Выученных правил пока нет.</div>';
+            return;
+        }
+        box.innerHTML = rules.map(r => `
+            <div class="border rounded p-2 mb-2">
+                <div class="small">${esc(r.rule_text)}</div>
+                <div class="small text-muted mt-1">
+                    ${esc(r.status)} · ${esc(r.source || '')}
+                    ${r.rationale ? '· ' + esc(r.rationale) : ''}
+                </div>
+                <div class="btn-group btn-group-sm mt-2">
+                    <button class="btn btn-outline-success" onclick="decideRule(${r.id}, 'approve')">Принять</button>
+                    <button class="btn btn-outline-danger" onclick="decideRule(${r.id}, 'reject')">Отклонить</button>
+                </div>
+            </div>`).join('');
+    } catch (e) {
+        box.innerHTML = `<div class="small text-danger">ошибка: ${esc(e.message)}</div>`;
+    }
+}
+
+function loadAll() {
+    loadFeed();
+    loadStats();
+    loadRules();
+}
+
+async function runTriage() {
+    const btn = document.getElementById('run-btn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Разбираем…';
+    try {
+        const response = await fetch('/api/ad-network/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ limit: 30 })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        await loadAll();
+        alert('Разобрано: ' + (data.checked || 0) + ', заявок — ' + (data.ad_request || 0)
+            + ', мусора — ' + (data.trash || 0) + ', обычных — ' + (data.regular || 0)
+            + ', спорных — ' + (data.hold || 0) + ', в бане — ' + (data.banned || 0));
+    } catch (e) {
+        alert('Ошибка разбора: ' + e.message);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="bi bi-play"></i> Разобрать накопившиеся';
+    }
+}
+
+async function setVerdict(id, outcome) {
+    const box = document.getElementById('card-result-' + id);
+    box.innerHTML = '<span class="text-muted">сохраняем…</span>';
+    try {
+        const response = await fetch('/api/ad-network/requests/' + id + '/verdict', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ outcome: outcome })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        box.innerHTML = '<span class="text-success">вердикт сохранён: ' + esc(OUTCOME_LABELS[outcome]) + '</span>';
+        loadStats();
+    } catch (e) {
+        box.innerHTML = '<span class="text-danger">ошибка: ' + esc(e.message) + '</span>';
+    }
+}
+
+async function banAuthor(id) {
+    if (!confirm('Поставить автора в бан на неделю? Его новые предложки перестанут доходить до разбора.')) return;
+    const box = document.getElementById('card-result-' + id);
+    try {
+        const response = await fetch('/api/ad-network/requests/' + id + '/ban', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ days: 7 })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        box.innerHTML = '<span class="text-success">автор в бане на 7 дней</span>';
+        loadStats();
+    } catch (e) {
+        box.innerHTML = '<span class="text-danger">ошибка: ' + esc(e.message) + '</span>';
+    }
+}
+
+async function openCard(id) {
+    const box = document.getElementById('dialog-' + id);
+    box.innerHTML = '<div class="text-muted small">загружаем…</div>';
+    try {
+        const response = await fetch('/api/ad-network/requests/' + id);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        const lines = (data.dialog || []).map(m =>
+            `<div class="small mb-1"><span class="badge ${m.direction === 'out' ? 'text-bg-primary' : 'text-bg-light'}">`
+            + `${m.direction === 'out' ? 'мы' : 'автор'}</span> ${esc(m.body)}</div>`).join('');
+        const verdicts = (data.verdicts || []).map(v =>
+            `<div class="small">${esc(v.source)}: ${esc(OUTCOME_LABELS[v.outcome] || v.outcome)} — ${esc(v.reason || '')}</div>`).join('');
+        box.innerHTML = `
+            <div class="border rounded p-2 mt-2">
+                <div class="small fw-semibold mb-1">Вердикты</div>${verdicts || '<div class="small text-muted">нет</div>'}
+                <div class="small fw-semibold mt-2 mb-1">Переписка</div>${lines || '<div class="small text-muted">диалога нет</div>'}
+                <button class="btn btn-sm btn-outline-primary mt-2" onclick="dialogStep(${id})">Шаг переписки</button>
+                <span class="small ms-2" id="dialog-result-${id}"></span>
+            </div>`;
+    } catch (e) {
+        box.innerHTML = `<div class="small text-danger">ошибка: ${esc(e.message)}</div>`;
+    }
+}
+
+async function dialogStep(id) {
+    const box = document.getElementById('dialog-result-' + id);
+    if (box) box.textContent = 'шаг…';
+    try {
+        const response = await fetch('/api/ad-network/requests/' + id + '/dialog/step', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        if (box) box.textContent = 'решение: ' + (data.decision || 'ждём ответа') + ', состояние: ' + (data.state || '—');
+        openCard(id);
+        loadStats();
+    } catch (e) {
+        if (box) box.textContent = 'ошибка: ' + e.message;
+    }
+}
+
+async function decideRule(id, action) {
+    try {
+        const response = await fetch(`/api/ad-network/rules/${id}/${action}`, { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        loadRules();
+    } catch (e) {
+        alert('Ошибка: ' + e.message);
+    }
+}
+
+async function addRule() {
+    const input = document.getElementById('new-rule');
+    const text = input.value.trim();
+    if (!text) return;
+    try {
+        const response = await fetch('/api/ad-network/rules/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rule_text: text })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        input.value = '';
+        loadRules();
+    } catch (e) {
+        alert('Ошибка: ' + e.message);
+    }
+}
+
+async function distillRules() {
+    try {
+        const response = await fetch('/api/ad-network/distill', { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.status);
+        alert(data.reason === 'not-enough-material'
+            ? 'Однотипных правок пока мало — обобщать нечего.'
+            : 'Предложено правил: ' + ((data.proposals || []).length));
+        loadRules();
+    } catch (e) {
+        alert('Ошибка: ' + e.message);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', loadAll);
+</script>
+{% endblock %}

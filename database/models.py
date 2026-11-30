@@ -686,6 +686,12 @@ class AdRequest(Base):
     # карточки заявки боту «САРАФАН». NULL — ещё не отправляли. Отдельная метка
     # от greeting_sent_at: то приветствие рекламодателю, это уведомление владельцу.
     max_notified_at = Column(DateTime, nullable=True)
+    # Разбор предложек сети (миграция 121): где заявка в разборе.
+    # ``ad_network_state``: pending (ждёт разбора) | dialogue (идёт переписка) |
+    # pays (автор оплачивает) | declines (автор не оплачивает). NULL — заявку
+    # разбор не трогал (обычное состояние для всего, что не про предложки).
+    ad_network_state = Column(String(16), nullable=True, index=True)
+    ad_network_decided_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -762,6 +768,109 @@ class AdRequest(Base):
         if target and int(target) > 0:
             return f"https://vk.com/id{int(target)}"
         return None
+
+
+class AdNetworkVerdict(Base):
+    """Вердикт разбора предложки рекламной сети (миграция 121).
+
+    Разбор ведёт нейросеть-судья по файлу ``rules/ad_network.md``; вердикт — с
+    причиной, и исходов у него четыре: ``ad_request`` (рекламная заявка),
+    ``trash`` (мусор), ``regular`` (обычный пост, по общим правилам) и ``hold``
+    (сомнение — решает человек).
+
+    Вердиктов у заявки может быть много: агентский, потом правки оператора
+    (``source='operator'``). Именно правки оператора — сырьё для обучения
+    правил сети (ADR-0005: машина предлагает, человек решает).
+    """
+
+    __tablename__ = "ad_network_verdicts"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, index=True)
+    ad_request_id = Column(
+        BigInteger, ForeignKey("ad_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    outcome = Column(String(20), nullable=False, index=True)  # ad_request|trash|regular|hold
+    reason = Column(Text, nullable=True)
+    confidence = Column(SmallInteger, nullable=True)
+    source = Column(String(16), nullable=False, default="agent")  # agent|operator
+    rules_version = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "ad_request_id": self.ad_request_id,
+            "outcome": self.outcome,
+            "reason": self.reason,
+            "confidence": self.confidence,
+            "source": self.source,
+            "rules_version": self.rules_version,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AdNetworkDialogMessage(Base):
+    """Сообщение переписки с автором рекламной заявки (миграция 121).
+
+    Диалог виден **по заявке** — не в ленте сообщений VK и не в общем чате
+    кабинета: по заявке должно быть видно, что агент написал автору, что автор
+    ответил и чем закончилось («оплачивает / не оплачивает»).
+    """
+
+    __tablename__ = "ad_network_dialog_messages"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, index=True)
+    ad_request_id = Column(
+        BigInteger, ForeignKey("ad_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    direction = Column(String(8), nullable=False)  # out (мы) | in (автор)
+    body = Column(Text, nullable=False)
+    vk_message_id = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "ad_request_id": self.ad_request_id,
+            "direction": self.direction,
+            "body": self.body,
+            "vk_message_id": self.vk_message_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AdNetworkRule(Base):
+    """Выученное правило сети (миграция 121).
+
+    Жизненный цикл как у постулатов классификатора (ADR-0005): ``proposed`` —
+    предложено машиной, ждёт человека; ``approved`` — в деле со следующего
+    прогона; ``rejected`` / ``retired`` — снято. Автоприменения нет: правило
+    пишется по нескольким правкам и действует на весь поток предложек.
+    """
+
+    __tablename__ = "ad_network_rules"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, index=True)
+    rule_text = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False, default="proposed", index=True)
+    source = Column(String(16), nullable=False, default="routine")  # routine|operator
+    rationale = Column(Text, nullable=True)
+    evidence = Column(JSON, nullable=True)
+    norm_key = Column(String(220), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    decided_at = Column(DateTime, nullable=True)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "rule_text": self.rule_text,
+            "status": self.status,
+            "source": self.source,
+            "rationale": self.rationale,
+            "evidence": self.evidence,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
+        }
 
 
 class AdScheduledPost(Base):

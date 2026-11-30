@@ -113,6 +113,15 @@ flowchart LR
 - CRUD: `GET /all`, `GET /region/{region_code}`, `POST /add`, `PUT /update/{schedule_id}`, `DELETE /delete/{schedule_id}`
 - Генерация: `POST /generate-default`
 
+### Разбор предложек сети (`/api/ad-network`)
+
+Страница `/ad-network` — лента разбора предложенных постов (ADR-0027).
+
+- `GET /feed` — лента (по умолчанию — спорные случаи), `GET /requests/{id}` — карточка с диалогом
+- `POST /requests/{id}/verdict` — правка оператора (сырьё для обучения), `POST /requests/{id}/dialog/step` — шаг переписки
+- `POST /requests/{id}/ban` — бан автора-мусорщика на неделю, `POST /run` — разобрать накопившиеся
+- `GET /rules`, `POST /rules/{id}/approve|reject`, `POST /rules/add`, `POST /distill` — правила сети
+
 ### Системные/служебные endpoints (укрупнено)
 
 Источники: `web/api/workflow.py`, `system_monitoring.py`, `task_monitoring.py`, `service_notifications.py`.
@@ -125,7 +134,7 @@ flowchart LR
 
 ## 5) UI (страницы)
 
-`/`, `/regions`, `/regions/links`, `/posts`, `/communities`, `/notifications`, `/tokens`, `/publisher`, `/monitoring`, `/schedule`, `/parsing`, `/parsing-stats`, `/pipeline`
+`/`, `/regions`, `/regions/links`, `/posts`, `/communities`, `/notifications`, `/tokens`, `/publisher`, `/monitoring`, `/schedule`, `/parsing`, `/parsing-stats`, `/pipeline`, `/ad-network` (разбор предложек сети)
 
 ## 6) Агентный слой (`gateway_mcp/`)
 
