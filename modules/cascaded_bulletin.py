@@ -660,7 +660,10 @@ async def run_cascaded_bulletin(
             try:
                 from monitoring.metrics import publish_result_label, track_digest_published
 
-                track_digest_published(
+                # Heartbeat сводки — синхронный Redis: из корутины он заблокировал
+                # бы поток петли на connect с ретраями (P253). В поток.
+                await asyncio.to_thread(
+                    track_digest_published,
                     region=region.code,
                     topic=theme,
                     result=publish_result_label(pub),

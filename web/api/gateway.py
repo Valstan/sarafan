@@ -91,11 +91,13 @@ async def require_api_key(
     raise HTTPException(status_code=401, detail="Unknown API key")
 
 
-async def enforce_quota(key_name: str = Depends(require_api_key)) -> str:
-    """Учесть запрос в квоте проекта; 429 + Retry-After при превышении.
+def _consume_quota(key_name: str) -> tuple[bool, int]:
+    """Расход квоты ключа — целиком синхронный Redis.
 
-    Превышение квоты пишем в ``gateway_requests`` (v2): известный проект, статус
-    429 — на странице статистики видно, кто упёрся в лимит.
+    Отдельная синхронная функция, потому что её зовут **из потока**: клиент
+    Redis у шлюза обычный (sync), и connect с ретраями из корутины заблокировал
+    бы поток петли веба на секунды (P253). Тот же приём, что и в
+    ``modules/discovery/ai_categorizer.py``.
     """
     from modules.gateway.quota import GatewayQuota
     from modules.vk_monitor.rate_limiter import _build_redis_client
@@ -105,7 +107,25 @@ async def enforce_quota(key_name: str = Depends(require_api_key)) -> str:
         get_gateway_quota_per_min(),
         get_gateway_quota_per_day(),
     )
-    allowed, retry_after = quota.check_and_consume(key_name)
+    return quota.check_and_consume(key_name)
+
+
+def _consume_global_quota() -> tuple[bool, int]:
+    """Расход агрегатного бюджета шлюза — см. ``_consume_quota``."""
+    from modules.gateway.quota import GatewayQuota
+    from modules.vk_monitor.rate_limiter import _build_redis_client
+
+    global_quota = GatewayQuota(_build_redis_client(), get_gateway_global_quota_per_min(), 0)
+    return global_quota.check_and_consume("__gateway__", day=False)
+
+
+async def enforce_quota(key_name: str = Depends(require_api_key)) -> str:
+    """Учесть запрос в квоте проекта; 429 + Retry-After при превышении.
+
+    Превышение квоты пишем в ``gateway_requests`` (v2): известный проект, статус
+    429 — на странице статистики видно, кто упёрся в лимит.
+    """
+    allowed, retry_after = await asyncio.to_thread(_consume_quota, key_name)
     if not allowed:
         logger.info("gateway: quota exceeded for %s (retry_after=%ss)", key_name, retry_after)
         from modules.gateway.usage import record_request
@@ -126,8 +146,7 @@ async def enforce_quota(key_name: str = Depends(require_api_key)) -> str:
     # проглатывание запроса в счёт VK-токена.
     global_per_min = get_gateway_global_quota_per_min()
     if global_per_min > 0:
-        global_quota = GatewayQuota(_build_redis_client(), global_per_min, 0)
-        allowed, retry_after = global_quota.check_and_consume("__gateway__", day=False)
+        allowed, retry_after = await asyncio.to_thread(_consume_global_quota)
         if not allowed:
             logger.info(
                 "gateway: GLOBAL budget exceeded (by %s, retry_after=%ss)", key_name, retry_after

@@ -112,7 +112,10 @@ async def _build_neighbor_footer(session, region, *, respect_cadence: bool = Tru
     if respect_cadence:
         from modules.neighbor_footer import footer_allowed
 
-        if not footer_allowed(getattr(region, "code", "")):
+        # ⚠️ Счётчик показов футера живёт в Redis синхронным клиентом — из
+        # корутины он заблокировал бы поток петли на connect с ретраями
+        # (P253). Выносим в поток.
+        if not await asyncio.to_thread(footer_allowed, getattr(region, "code", "")):
             return ""
     rows = (
         await session.execute(
@@ -145,7 +148,9 @@ async def _build_neighbor_footer(session, region, *, respect_cadence: bool = Tru
         # сторона ошибки: лимит «не более N» соблюдается всегда.
         from modules.neighbor_footer import register_footer
 
-        register_footer(getattr(region, "code", ""))
+        # Счётчик показов — синхронный Redis, из корутины он заблокировал бы
+        # поток петли (P253). Выносим в поток (см. выше).
+        await asyncio.to_thread(register_footer, getattr(region, "code", ""))
     return footer
 
 
@@ -651,7 +656,18 @@ def parse_and_publish_theme(
                         rewrite_targets.append(headliner_post)
                     if regular_posts:
                         rewrite_targets.extend(builder.order_for_publication(regular_posts))
-                    rewrite_stats = _rewrite_posts(
+                    # ⚠️ **Пересказ — синхронный, и он уходит в поток.**
+                    #
+                    # ``rewrite_posts`` зовёт движок (CLI MiniMax, десятки
+                    # секунд), а тот по дороге берёт слот вызова в Redis
+                    # синхронным клиентом. Из корутины это блокировало поток
+                    # петли дважды: connect к Redis с ретраями и весь вызов
+                    # CLI (P253: держателем общего event-loop был снят поток в
+                    # ``redis/connection.py``). Тот же приём, что и в
+                    # ``modules/discovery/ai_categorizer.py``: синхронное — в
+                    # поток.
+                    rewrite_stats = await asyncio.to_thread(
+                        _rewrite_posts,
                         rewrite_targets,
                         region=getattr(region, "name", "") or region.code,
                         theme=theme,
@@ -768,7 +784,11 @@ def parse_and_publish_theme(
                                 track_digest_published,
                             )
 
-                            track_digest_published(
+                            # Heartbeat сводки пишется в Redis синхронным
+                            # клиентом — из корутины он заблокировал бы поток
+                            # петли на connect с ретраями (P253). В поток.
+                            await asyncio.to_thread(
+                                track_digest_published,
                                 region=region.code,
                                 topic=theme,
                                 result=publish_result_label(publish_result),
@@ -839,7 +859,10 @@ def parse_and_publish_theme(
                     try:
                         from monitoring.metrics import publish_result_label, track_digest_published
 
-                        track_digest_published(
+                        # Heartbeat — синхронный Redis, из корутины он заблокировал
+                        # бы поток петли (P253). В поток (см. выше).
+                        await asyncio.to_thread(
+                            track_digest_published,
                             region=region.code,
                             topic=theme,
                             result=publish_result_label(hl_result),
@@ -910,7 +933,10 @@ def parse_and_publish_theme(
                                 track_digest_published,
                             )
 
-                            track_digest_published(
+                            # Heartbeat — синхронный Redis, из корутины он заблокировал
+                            # бы поток петли (P253). В поток (см. выше).
+                            await asyncio.to_thread(
+                                track_digest_published,
                                 region=region.code,
                                 topic="mourning",
                                 result=publish_result_label(mourning_pub),

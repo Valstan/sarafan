@@ -37,6 +37,7 @@ from typing import Any, Optional
 import redis
 
 from config.runtime import REDIS
+from utils.redis_guard import forbid_sync_redis
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,13 @@ def acquire(region_code: str) -> Optional[str]:
     Ошибка Redis трактуется как «замок взят» с token ``None`` — конвейер не
     должен останавливаться из-за недоступного Redis, а риск дубля в этот момент
     тот же, что был до замка.
+
+    ⚠️ **Замок берётся из синхронного контекста, и только из него.** Внутри
+    корутины синхронный connect блокирует поток петли (P253) — сторож
+    ``forbid_sync_redis`` отказывает сразу, чтобы это не выглядело как
+    «петля занята».
     """
+    forbid_sync_redis("wave_lock.acquire")
     if not _enabled():
         return ""
     token = uuid.uuid4().hex
@@ -112,6 +119,7 @@ def acquire(region_code: str) -> Optional[str]:
 
 def release(region_code: str, token: Optional[str]) -> None:
     """Снять свой замок. Пустой token (замок не брали) — no-op."""
+    forbid_sync_redis("wave_lock.release")
     if not token:
         return
     try:

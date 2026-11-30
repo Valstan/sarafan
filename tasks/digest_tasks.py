@@ -450,8 +450,13 @@ async def _publish(session: Any, region: Any, draft: Any) -> Dict[str, Any]:
     try:
         from monitoring.metrics import publish_result_label, track_digest_published
 
-        track_digest_published(
-            region=region.code, topic=DIGEST_THEME, result=publish_result_label(result)
+        # Heartbeat сводки — синхронный Redis: из корутины он заблокировал бы
+        # поток петли на connect с ретраями (P253). В поток.
+        await asyncio.to_thread(
+            track_digest_published,
+            region=region.code,
+            topic=DIGEST_THEME,
+            result=publish_result_label(result),
         )
     except Exception:  # pragma: no cover - метрики не валят публикацию
         logger.warning("daily digest: метрика не записалась", exc_info=True)

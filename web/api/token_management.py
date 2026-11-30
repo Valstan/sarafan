@@ -239,6 +239,19 @@ async def get_token_stats(db: AsyncSession = Depends(get_db_session)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _read_usage_counts(days: int) -> tuple[dict, dict]:
+    """Счётчики расхода токенов — синхронный Redis, зовётся из потока.
+
+    Вынесено отдельной функцией, потому что читается **из потока**: клиент
+    Redis тут обычный (sync), и connect с ретраями из корутины заблокировал бы
+    поток петли веба на секунды (P253). Тот же приём, что и в
+    ``modules/discovery/ai_categorizer.py``.
+    """
+    from modules.vk_monitor.token_usage import get_usage, get_usage_window
+
+    return get_usage_window(days), get_usage()
+
+
 @router.get("/usage")
 async def get_token_usage(days: int = 7, db: AsyncSession = Depends(get_db_session)):
     """Таблица контроля расхода: сколько VK-запросов сжёг каждый токен.
@@ -260,11 +273,11 @@ async def get_token_usage(days: int = 7, db: AsyncSession = Depends(get_db_sessi
         get_publish_token_names,
         get_reserve_publish_token_names,
     )
-    from modules.vk_monitor.token_usage import get_usage, get_usage_window
 
     try:
-        window = get_usage_window(max(1, min(int(days), 31)))
-        today = get_usage()
+        # Счётчик расхода читается синхронным клиентом Redis — из корутины он
+        # заблокировал бы поток петли веба (P253). Выносим в поток.
+        window, today = await asyncio.to_thread(_read_usage_counts, max(1, min(int(days), 31)))
 
         never = get_never_publish_token_names()
         primary = get_publish_token_names()

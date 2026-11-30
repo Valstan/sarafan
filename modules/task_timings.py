@@ -35,6 +35,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import redis
 
 from config.runtime import REDIS
+from utils.redis_guard import forbid_sync_redis
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,14 @@ def key(task_name: str) -> str:
 
 
 def record(task_name: str, seconds: Any) -> None:
-    """Записать длительность одного прогона. Никогда не бросает."""
+    """Записать длительность одного прогона. Никогда не бросает.
+
+    ⚠️ **Только из синхронного контекста.** Прибор пишет из сигнала celery
+    (``task_postrun``) — это поток воркера, а не поток петли. Из корутины
+    запись запрещена: connect с ретраями блокирует поток петли (P253), и
+    коллизия «петля занята» растягивается на секунды.
+    """
+    forbid_sync_redis("task_timings.record")
     if not task_name or not enabled():
         return
     try:
@@ -131,7 +139,11 @@ def snapshot(task_names: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, 
 
     Пустой словарь означает «измерений ещё нет» — это не ошибка и не ноль:
     страница обязана показать прочерк, а не выдать «0 с» за факт.
+
+    ⚠️ **Только из синхронного контекста** (см. ``record``): чтение из
+    корутины блокировало бы поток петли (P253).
     """
+    forbid_sync_redis("task_timings.snapshot")
     out: Dict[str, Dict[str, Any]] = {}
     try:
         client = _redis()

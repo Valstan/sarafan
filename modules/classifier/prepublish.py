@@ -37,6 +37,7 @@ lip'ы под блокировку. Батч маленький (это уже �
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -240,7 +241,17 @@ async def prepublish_candidates(
             )
             return PrepublishResult(blocked=known, engine_state=ENGINE_NOT_CONSULTED_GATE)
 
-        run = headless.classify_posts(
+        # ⚠️ **Движок — синхронный, и он уходит в поток.**
+        #
+        # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и по дороге
+        # берёт слот вызова в Redis синхронным клиентом. Из корутины это
+        # означало две блокировки потока петли: connect к Redis с ретраями и
+        # весь вызов CLI. Живой замер P253 (27.11 06:47) снял держателем общего
+        # event-loop именно поток в ``redis/connection.py`` — то есть этот путь
+        # и был виновником «петля занята». Тот же приём, что и в
+        # ``modules/discovery/ai_categorizer.py``: синхронное — в поток.
+        run = await asyncio.to_thread(
+            headless.classify_posts,
             fresh,
             postulates=postulates,
             chunk_size=get_chunk_size_for_engine(),

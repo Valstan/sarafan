@@ -8,6 +8,7 @@ via a Redis flag with a cool-down).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -69,8 +70,13 @@ async def maybe_alert_broken_tokens(
     Returns:
         Free-form status string ('skipped:reason' / 'alert-sent' / 'no-alert').
     """
-    storage = storage or NotificationsStorage()
-    streaks = detect_zero_streaks(storage)
+    if storage is None:
+        # Клиент создаётся вне петли: из корутины connect с ретраями
+        # заблокировал бы поток петли воркера (P253).
+        storage = await asyncio.to_thread(NotificationsStorage)
+    # Хранилище читает Redis **синхронным** клиентом: из корутины connect с
+    # ретраями заблокировал бы поток петли воркера (P253). Чтения — в поток.
+    streaks = await asyncio.to_thread(detect_zero_streaks, storage)
 
     triggered = {k: v for k, v in streaks.items() if v >= ZERO_STREAK_THRESHOLD}
     if not triggered:
@@ -80,7 +86,7 @@ async def maybe_alert_broken_tokens(
         return "skipped:no-telegram-config"
 
     cooldown_key = f"{storage.key_prefix}:health_alert_cooldown"
-    if storage.redis_client.get(cooldown_key):
+    if await asyncio.to_thread(storage.redis_client.get, cooldown_key):
         return "skipped:cooldown"
 
     try:
