@@ -365,6 +365,125 @@ def test_district_markers_ignore_generic_prefixes():
     assert donor_triage.district_markers("ЛАИШЕВО - ИНФО") == ["лаише"]
 
 
+# ---------------------------------------------------------------------------
+# Разбор названия с дефисом (P269)
+# ---------------------------------------------------------------------------
+
+
+def test_district_part_splits_on_last_separator():
+    """Районная часть — до последнего « - », а не до первого дефиса.
+
+    «МАРИ-ТУРЕКСКИЙ - ИНФО»: дефис внутри названия района разделителем не
+    является, и резать по нему нельзя — так район терял маркер вовсе.
+    """
+    assert donor_triage.district_part("МАРИ-ТУРЕКСКИЙ - ИНФО") == "МАРИ-ТУРЕКСКИЙ"
+    assert donor_triage.district_part("КИРОВО-ЧЕПЕЦК - ИНФО") == "КИРОВО-ЧЕПЕЦК"
+    assert donor_triage.district_part("ЛАИШЕВО - ИНФО") == "ЛАИШЕВО"
+    assert donor_triage.district_part("ТУЖА, Кировская область") == "ТУЖА"
+    assert donor_triage.district_part("") == ""
+
+
+def test_district_markers_take_all_words_of_hyphenated_name():
+    """Маркер берётся из **всех** значимых слов района, а не из первого."""
+    assert donor_triage.district_markers("КИРОВО-ЧЕПЕЦК - ИНФО") == ["киров", "чепец"]
+    assert donor_triage.district_markers("КАМСКО-УСТИНСКИЙ - ИНФО") == ["камск", "устин"]
+    # «мари» — 4 буквы, порог 5: маркером не годится.
+    assert donor_triage.district_markers("МАРИ-ТУРЕКСКИЙ - ИНФО") == ["турек"]
+
+
+def test_district_markers_of_plain_names_are_unchanged():
+    """Без дефиса в названии маркеры прежние: правило не переписывается."""
+    assert donor_triage.district_markers("ЛАИШЕВО - ИНФО") == ["лаише"]
+    assert donor_triage.district_markers("ВЕРХНИЙ УСЛОН - ИНФО") == ["услон"]
+    assert donor_triage.district_markers("ТУЖА, Кировская область") == []
+    assert donor_triage.district_markers("ВЯТСКИЕ ПОЛЯНЫ - ИНФО") == ["вятск", "полян"]
+
+
+def test_compound_marker_names_the_whole_district():
+    """Составной маркер называет район целиком: «мари турек»."""
+    assert donor_triage.district_compound_marker("МАРИ-ТУРЕКСКИЙ - ИНФО") == "мари турек"
+    assert donor_triage.district_compound_marker("КИРОВО-ЧЕПЕЦК - ИНФО") == "киров чепец"
+    # Одно значимое слово — составного маркера нет: он совпал бы со словным.
+    assert donor_triage.district_compound_marker("ЛАИШЕВО - ИНФО") == ""
+
+
+def _network() -> dict:
+    """Сеть регионов: два с дефисом в названии, соседи и область."""
+    regions = {
+        38: _region(38, "chepetsk", "КИРОВО-ЧЕПЕЦК - ИНФО"),
+        70: _region(70, "kamsko_ustinsky", "КАМСКО-УСТИНСКИЙ - ИНФО"),
+        50: _region(50, "oparino", "ОПАРИНО - ИНФО"),
+        39: _region(39, "falenki", "ФАЛЁНКИ - ИНФО"),
+        66: _region(66, "nizhnekamsk", "НИЖНЕКАМСК - ИНФО"),
+        60: _region(60, "pestretsy", "ПЕСТРЕЦЫ - ИНФО"),
+        59: _region(59, "rybnaya_sloboda", "РЫБНАЯ СЛОБОДА - ИНФО"),
+        19: _region(19, "tuzha", "Тужа, Кировская область"),
+        21: _region(21, "kirov_obl", "КИРОВСКАЯ ОБЛАСТЬ - ИНФО"),
+    }
+    for region in regions.values():
+        region.kind = "oblast" if region.code == "kirov_obl" else "raion"
+    return regions
+
+
+def _network_index() -> donor_triage.LocalityIndex:
+    """Локалитеты сети: «Чепецкий», «Камские Поляны», «Камский», «Устиново».
+
+    Ровно те слова, из-за которых слово-маркер перестаёт быть маркером.
+    """
+    index = donor_triage.LocalityIndex()
+    for region in _network().values():
+        index.add_region(region.id, region.name)
+    index.add_locality(39, "Чепецкий")
+    index.add_locality(66, "Камские Поляны")
+    index.add_locality(60, "Камский")
+    index.add_locality(59, "Устиново")
+    return index
+
+
+def test_shared_marker_is_dropped_for_hyphenated_district():
+    """Маркер, который носит другой район, маркером не является.
+
+    «Кирово» носят ещё tuzha с kirov_obl, «Чепецк» — «Чепецкий» в falenki,
+    «Камск» — «Камский» (pestretsy) и «Камские Поляны» (nizhnekamsk),
+    «Устин» — «Устиново» (rybnaya_sloboda). Такой маркер выключается целиком,
+    и район получает составной маркер — он называет район целиком и чужим
+    быть не может.
+    """
+    markers = donor_triage.unique_district_markers(_network(), _network_index())
+    assert markers[38] == ["киров чепец"]
+    assert markers[70] == ["камск устин"]
+
+
+def test_marker_of_district_without_hyphen_is_untouched():
+    """Район без дефиса в названии сохраняет маркеры как были.
+
+    Правило «название называет чужой район» должно работать как работало,
+    а не «поправиться» (P269).
+    """
+    markers = donor_triage.unique_district_markers(_network(), _network_index())
+    assert markers[50] == ["опари"]
+    assert markers[39] == ["фален"]
+
+
+def test_non_unique_marker_gives_no_marker_at_all():
+    """Если и составной маркер не уникален — маркера нет вовсе.
+
+    Тогда вердикт остаётся «не знаю», а не «чужой» по ошибке.
+    """
+    regions = {
+        38: _region(38, "chepetsk", "КИРОВО-ЧЕПЕЦК - ИНФО"),
+    }
+    regions[38].kind = "raion"
+    index = donor_triage.LocalityIndex()
+    index.add_region(38, "КИРОВО-ЧЕПЕЦК - ИНФО")
+    # Другой район носит то же самое название — и его же локалитет.
+    index.add_region(39, "КИРОВО-ЧЕПЕЦК - ИНФО")
+    index.add_locality(39, "Кирово-Чепецк")
+
+    markers = donor_triage.unique_district_markers(regions, index)
+    assert markers[38] == []
+
+
 def test_name_naming_several_places_stays_everywhere_even_if_description_names_one():
     """«Объявления Свеча, Лебяжье, Даровской, Котельнич» — группа многорайонная.
 
