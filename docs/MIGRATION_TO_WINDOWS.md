@@ -45,7 +45,7 @@
 | Юнит / задача | Что делает | Чем заменяем на Windows | Как проверяем |
 |---|---|---|---|
 | `setka` (веб) | FastAPI на `127.0.0.1:8000`, интерфейс и API за nginx | **Задача планировщика Windows** `setka` → `infra\windows\start-web.ps1` (uvicorn, `--host 127.0.0.1 --port 8000`) | `GET http://127.0.0.1:8000/api/health/` → 200 `{"status":"healthy"}`; все 13 страниц из [paths.md §5](paths.md) отдают 200 |
-| `setka-celery-worker` | Воркер очереди `celery` (мелкая периодика) | Задача планировщика `setka-celery-worker` → `start-worker.ps1`. **Пул `solo`** — prefork на Windows падает с `WinError 5` | `celery -A celery_app inspect ping`; в логе воркера `celery@<host> ready`; очередь `celery` разбирается |
+| `setka-celery-worker` | Воркер очереди `celery` (мелкая периодика) | Задача планировщика `setka-celery-worker` → `start-worker.ps1`. **Пул `threads`** — prefork на Windows падает с `WinError 5`, а `solo` ещё и исполняет ETA-задачу в потоке таймера (P253) | `celery -A celery_app inspect ping`; в логе воркера `celery@<host> ready`; очередь `celery` разбирается |
 | `setka-celery-worker-wave` | Второй слот: очереди `wave` и `digest` (длинные задания) | Задача планировщика `setka-celery-worker-wave` → `start-wave-worker.ps1` | `celery -A celery_app inspect active_queues`; задания из `wave` уходят отдельному воркеру |
 | `setka-celery-beat` | Планировщик Celery (расписание задач) | Задача планировщика `setka-celery-beat` → `start-beat.ps1` (путь к файлу расписания задан явно — иначе beat теряет его при смене рабочего каталога) | В логе beat `Scheduler: Sending due task`; счётчик отправленных задач растёт |
 | `setka-vk-bot` | Демон VK-бота (Bots Long Poll сообщества) | Задача планировщика `setka-vk-bot` → `start-vk-bot.ps1` | Процесс жив; в логе `bot` — успешный Long Poll |
@@ -413,7 +413,10 @@ systemd'овского `EnvironmentFile=`).
 
 * **Пул процессов Celery (prefork) на Windows не работает** — `PermissionError:
   [WinError 5]` на общем счётчике пула (`billiard/pool.py`). Лечение:
-  `--pool=solo`. На боевом Linux остаётся prefork.
+  `--pool=threads`. ⚠️ Обход `--pool=solo` устарел: при нём ETA-задача
+  исполняется в потоке таймера celery и забирает общий персистентный
+  event-loop — обычная задача падает с «This event loop is already running»
+  (P253). На боевом Linux остаётся prefork.
 
 ---
 

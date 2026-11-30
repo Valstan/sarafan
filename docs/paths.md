@@ -159,7 +159,7 @@ flowchart LR
 | `infra/windows/local_env.py` | Чтение env-файла процессом (на Windows нет `EnvironmentFile=`) |
 | `infra/windows/common.ps1` | Общая часть скриптов запуска |
 | `infra/windows/start-web.ps1` | Веб (замена юнита `setka`) |
-| `infra/windows/start-worker.ps1` | Воркер очереди `celery` (пул `solo`) |
+| `infra/windows/start-worker.ps1` | Воркер очереди `celery` (пул `threads`) |
 | `infra/windows/start-wave-worker.ps1` | Воркер очередей `wave`, `digest` |
 | `infra/windows/start-beat.ps1` | Планировщик (замена `setka-celery-beat`) |
 | `infra/windows/start-vk-bot.ps1` | Демон VK-бота (замена `setka-vk-bot`) |
