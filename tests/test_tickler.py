@@ -15,6 +15,12 @@
   и получить отказ, если её не вписали;
 * `test_broken_row_does_not_explode` — хук печатает это при каждом входе в сессию;
   битая строка в таблице не имеет права ронять старт.
+
+**Состояний у строки может быть несколько** — так будильник и накопил: у сделанного
+пункта цепочка `| … | 🟡 ждать | ✅ сделано |`. Скрипт обязан читать **все** столбцы
+состояния: показывать просроченным то, что исполнили, — это ровно тот класс отказа,
+который будильник и существует чтобы ловить (30.11.2026: пять таких строк висели
+просроченными, потому что читался только первый столбец).
 """
 
 from __future__ import annotations
@@ -60,6 +66,31 @@ class TestParse:
 
     def test_strikethrough_counts_as_history(self):
         assert Item(date(2026, 1, 1), "x", "y", "~~снято~~").done is True
+
+
+class TestSeveralStates:
+    """У строки бывает цепочка состояний — читать надо все."""
+
+    def test_done_in_a_later_state_cell_is_history(self):
+        """Исполненное обещание — это история, даже если первый столбец ещё «ждём»."""
+        rows = parse(
+            "| 2026-11-27 | Ночной срез | себе | 🟡 ждать ночи | ✅ 2026-11-27 04:12 — сделано |"
+        )
+        assert len(rows) == 1
+        assert rows[0].done is True
+        assert overdue(rows, date(2026, 11, 30)) == []
+
+    def test_open_chain_is_still_overdue(self):
+        rows = parse("| 2026-11-27 | Ночной срез | себе | 🟡 ждать ночи | 🟡 ждать ответа |")
+        assert rows[0].done is False
+        assert len(overdue(rows, date(2026, 11, 30))) == 1
+
+    def test_escaped_pipe_does_not_split_the_row(self):
+        """`redis-cli LLEN celery\\|wave\\|digest` — это один столбец, а не три."""
+        rows = parse("| 2026-11-25 | Ночная смена | себе | `redis-cli LLEN celery\\|wave` |")
+        assert len(rows) == 1
+        assert rows[0].what == "Ночная смена"
+        assert rows[0].whom == "себе"
 
 
 class TestWindows:

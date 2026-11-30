@@ -13,6 +13,11 @@
   месте и его отключат;
 * `test_unreadable_layout_is_not_success` — «не смог посмотреть» обязано отличаться
   от «сошлось» (G375): у отсутствующих файлов нет права на exit 0.
+
+Второй класс отказа — тише: строка индекса по замыслу **указатель, а не отчёт**,
+но сессия дописывает в неё состояние, и указатель становится отчётом (индекс
+29 781 Б → 49 892 Б за неделю после ротации 23.11.2026). Гейт ловит это по длине
+заголовка — см. `test_report_instead_of_pointer_is_caught`.
 """
 
 from __future__ import annotations
@@ -111,6 +116,28 @@ class TestCatches:
     def test_ceiling_is_enforced(self, aim):
         aim("- **P001** [Альфа](pending/P001-alpha.md)\n")
         assert run("--max-bytes", "10") == 1
+        assert run() == 0
+
+
+class TestPointerNotReport:
+    """Строка индекса — указатель. Длинный заголовок = отчёт (D-097)."""
+
+    def test_report_instead_of_pointer_is_caught(self, aim):
+        """Состояние записи, влитое в строку индекса, — красный гейт."""
+        aim("- **P001** [" + "подробности " * 40 + "](pending/P001-alpha.md)\n")
+        assert run() == 1
+
+    def test_short_pointer_passes(self, aim):
+        aim("- **P001** [Альфа упала](pending/P001-alpha.md) · `⏱ 2026-11-30`\n")
+        assert run() == 0
+
+    def test_long_title_in_history_is_not_caught(self, aim):
+        """История закрытых записей — другой файл: там длинный заголовок законен."""
+        aim(
+            "- **P002** [Бета](pending/P002-beta.md)\n",
+            hist_entries="- **P001** [" + "подробности " * 40 + "](P001-alpha.md)\n",
+            bodies=("P001-alpha.md", "P002-beta.md"),
+        )
         assert run() == 0
 
 
