@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -139,7 +140,10 @@ async def _queue_state() -> Dict[str, Any]:
     """Длина очереди и активная задача. Никогда не бросает — карта не падает."""
     state: Dict[str, Any] = {"queue_depth": None, "unacked": None, "active": [], "error": None}
     try:
-        import redis
+        # ⚠️ **Async-клиент.** Синхронный Redis из корутины заблокировал бы
+        # поток петли веба на connect с ретраями (P253) — тот же приём, что и
+        # в ``utils/cache.py`` и ``middleware/rate_limiter.py``.
+        import redis.asyncio as redis
 
         from config.runtime import REDIS
 
@@ -151,14 +155,17 @@ async def _queue_state() -> Dict[str, Any]:
             socket_timeout=1.0,
             socket_connect_timeout=1.0,
         )
-        state["queue_depth"] = int(client.llen("celery"))
-        # ``unacked`` у redis-транспорта Celery — **хеш**, а не список: ``llen``
-        # на нём падает с WRONGTYPE, и «взято в работу» тихо оставалось пустым
-        # (поймано на первом же прогоне карты 21.10).
         try:
-            state["unacked"] = int(client.hlen("unacked"))
-        except Exception:  # noqa: BLE001 — на другой версии транспорта это список
-            state["unacked"] = int(client.llen("unacked"))
+            state["queue_depth"] = int(await client.llen("celery"))
+            # ``unacked`` у redis-транспорта Celery — **хеш**, а не список: ``llen``
+            # на нём падает с WRONGTYPE, и «взято в работу» тихо оставалось пустым
+            # (поймано на первом же прогоне карты 21.10).
+            try:
+                state["unacked"] = int(await client.hlen("unacked"))
+            except Exception:  # noqa: BLE001 — на другой версии транспорта это список
+                state["unacked"] = int(await client.llen("unacked"))
+        finally:
+            await client.aclose()
     except Exception as exc:  # pragma: no cover - сетевой сбой
         state["error"] = f"redis: {exc}"
 
@@ -232,7 +239,12 @@ async def build_map(db: AsyncSession, *, days: int = 7) -> Dict[str, Any]:
 
     payload = dict(schedule_part)
     periodic_rows = payload.pop("periodic_rows", []) or []
-    periodic = periodic_table(periodic_rows, snapshot_task_timings(periodic_rows))
+    # ⚠️ **Прибор длительностей читает Redis синхронно** — из корутины он
+    # заблокировал бы поток петли веба (P253). Выносим в поток: тот же
+    # приём, что и в ``modules/discovery/ai_categorizer.py``.
+    periodic = periodic_table(
+        periodic_rows, await asyncio.to_thread(snapshot_task_timings, periodic_rows)
+    )
     payload["periodic"] = periodic
     payload["periodic_totals"] = periodic_totals(periodic)
     payload["generated_at"] = utc_to_moscow(datetime.now(timezone.utc)).strftime(

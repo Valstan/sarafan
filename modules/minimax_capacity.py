@@ -54,6 +54,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
+from utils.redis_guard import forbid_sync_redis
+
 logger = logging.getLogger(__name__)
 
 ENV_ENABLED = "MINIMAX_CLI_CAPACITY_ENABLED"
@@ -358,6 +360,7 @@ def acquire_slot(
     Возвращает пару ``(номер слота, token)`` — её же надо отдать в
     :func:`release_slot`.
     """
+    forbid_sync_redis("minimax_capacity.acquire_slot")
     ttl = max(60, int(ttl_seconds or slot_ttl_seconds()))
     wait = max(0, int(slot_wait_seconds() if wait_seconds is None else wait_seconds))
     slots = max_concurrent()
@@ -382,6 +385,7 @@ def acquire_slot(
 
 def release_slot(slot: Optional[Tuple[int, str]]) -> None:
     """Отпустить свой слот. Пустой slot (слота не было) — no-op."""
+    forbid_sync_redis("minimax_capacity.release_slot")
     if not slot:
         return
     index, token = slot
@@ -404,7 +408,15 @@ def lease(
     замер сделан на боксе без других вызовов CLI (слот свободен ⇒ никто не
     работает), и проверка памяти отвечает на вопрос «поместится ли ещё один
     вызов», а не «свободно ли сейчас, пока двое других уже растут».
+
+    ⚠️ **Только из синхронного контекста.** Живой замер P253 (27.11 06:47)
+    снял держателем общего event-loop поток, сидящий в
+    ``redis/connection.py``: движок звали из корутины, и слот брался
+    синхронным клиентом прямо в потоке петли. Сторож ``forbid_sync_redis``
+    отказывает сразу — вызывающий обязан увести движок в поток
+    (``await asyncio.to_thread(...)``).
     """
+    forbid_sync_redis("minimax_capacity.lease")
     if not _enabled():
         return Lease(ok=True, details={"capacity_check": "disabled"})
 

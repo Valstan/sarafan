@@ -80,7 +80,8 @@ async def _pick_parse_token() -> Optional[str]:
     VALSTAN 2026-05-28), а расход уезжал в отчёт `/tokens` строкой
     ``UNKNOWN:<fp>``. Найдено 2026-08-31: 1475 вызовов ``wall.get``
     еженедельного health-recheck'а. Прямой вызов async-функции роутера
-    возвращает и правильный источник, и объявляет имя учёту.
+    возвращает и правильный источник, и объявляет имя учёту. Мост убран
+    совсем (P253, 30.11): последний sync→``run_coro`` мост в коде.
     """
     from modules.vk_token_router import get_active_parse_tokens
 

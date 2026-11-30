@@ -19,6 +19,7 @@ Tasks:
 # Добавляем корневую директорию в PYTHONPATH — должно быть ДО любых проектных
 # импортов, иначе flake8 ругается E402 на нижестоящие `from utils...` / `from
 # config...`. Делаем самый минимум на верху, остальные импорты — ниже.
+import asyncio
 import hashlib
 import json
 import logging
@@ -638,14 +639,21 @@ def check_suggested_posts():
                 # результата ручной проверки, если автопроверка вернула 0
                 # из-за временной ошибки VK API (например, сломаны
                 # community-tokens).
-                storage = NotificationsStorage()
-                storage.save_notifications(
+                # Клиент создаётся вне петли: из корутины connect с ретраями
+                # заблокировал бы поток петли воркера (P253).
+                storage = await asyncio.to_thread(NotificationsStorage)
+                # Хранилище уведомлений пишет в Redis **синхронным** клиентом:
+                # из корутины connect с ретраями заблокировал бы поток петли
+                # воркера (P253). Записи уходят в поток.
+                await asyncio.to_thread(
+                    storage.save_notifications,
                     notifications,
                     "suggested_posts",
                     keep_if_empty=True,
                 )
                 # История проверок (этап 3): для виджета «активность за 24ч».
-                storage.save_run(
+                await asyncio.to_thread(
+                    storage.save_run,
                     "suggested_posts",
                     count=len(notifications),
                     duration_seconds=run_duration,
@@ -1020,7 +1028,15 @@ def classify_pending_posts(limit: int = 0):
                 if not posts:
                     return {"status": "ok", "posts": 0}
                 postulates = await rules.render_effective_postulates(session)
-                run = headless.classify_posts(
+                # ⚠️ **Движок — синхронный, и он уходит в поток.**
+                #
+                # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и
+                # берёт слот вызова в Redis синхронным клиентом. Из корутины
+                # это блокировало поток петли (P253: держателем общего
+                # event-loop был снят поток в ``redis/connection.py``). Тот же
+                # приём, что и в ``modules/discovery/ai_categorizer.py``.
+                run = await asyncio.to_thread(
+                    headless.classify_posts,
                     posts,
                     postulates=postulates,
                     chunk_size=get_chunk_size_for_engine(),
@@ -1694,10 +1710,18 @@ def check_unread_messages():
                 notifications = result["notifications"]
                 denied_groups = result["denied_groups"]
 
-                storage = NotificationsStorage()
-                storage.save_notifications(notifications, "unread_messages")
-                storage.save_notifications(denied_groups, "unread_messages_denied")
-                storage.save_run(
+                # Клиент создаётся вне петли: из корутины connect с ретраями
+                # заблокировал бы поток петли воркера (P253).
+                storage = await asyncio.to_thread(NotificationsStorage)
+                # Синхронный Redis — в поток (P253, см. выше).
+                await asyncio.to_thread(
+                    storage.save_notifications, notifications, "unread_messages"
+                )
+                await asyncio.to_thread(
+                    storage.save_notifications, denied_groups, "unread_messages_denied"
+                )
+                await asyncio.to_thread(
+                    storage.save_run,
                     "unread_messages",
                     count=len(notifications),
                     denied_count=len(denied_groups),
@@ -1829,13 +1853,18 @@ def check_recent_comments():
                 # keep_if_empty=True: ручной запуск из UI мог только что обнаружить
                 # комментарии — не стираем их если автотаска вернула 0 из-за
                 # community-token error 27.
-                storage = NotificationsStorage()
-                storage.save_notifications(
+                # Клиент создаётся вне петли: из корутины connect с ретраями
+                # заблокировал бы поток петли воркера (P253).
+                storage = await asyncio.to_thread(NotificationsStorage)
+                # Синхронный Redis — в поток (P253, см. выше).
+                await asyncio.to_thread(
+                    storage.save_notifications,
                     notifications,
                     "recent_comments",
                     keep_if_empty=True,
                 )
-                storage.save_run(
+                await asyncio.to_thread(
+                    storage.save_run,
                     "recent_comments",
                     count=len(notifications),
                     duration_seconds=run_duration,

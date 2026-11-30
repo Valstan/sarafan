@@ -66,6 +66,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, Optional, Set, Tuple
 
@@ -344,6 +345,22 @@ def _alert_key() -> str:
     # отдельное письмо от каждого региона — гарантированный способ научить
     # владельца не читать эти алёрты (потоп 22–28.09 при простое DeepSeek).
     return f"{KEY_PREFIX}:alert_cooldown"
+
+
+def _redis_client_or_none() -> Any:
+    """Sync-клиент Redis для политики деградации (или ``None``).
+
+    Отдельная **синхронная** функция: её зовут из потока. Клиент создаётся
+    и используется вне петли — из корутины connect с ретраями заблокировал бы
+    поток петли воркера (P253).
+    """
+    try:
+        from modules.notifications.storage import NotificationsStorage
+
+        return NotificationsStorage().redis_client
+    except Exception:  # noqa: BLE001 — без Redis политика деградирует сама
+        logger.debug("classifier selection: redis unavailable", exc_info=True)
+        return None
 
 
 def decide_mode(
@@ -712,13 +729,8 @@ async def apply_wave_selection(
         publish_map = await fetch_publish_map(session, region_code)
         publish_lips = set(publish_map)
 
-        redis_client = None
-        try:
-            from modules.notifications.storage import NotificationsStorage
-
-            redis_client = NotificationsStorage().redis_client
-        except Exception:  # noqa: BLE001 — без Redis политика деградирует сама
-            logger.debug("classifier selection: redis unavailable", exc_info=True)
+        # Клиент и вся работа с ним — вне петли (P253): и создание, и команды.
+        redis_client = await asyncio.to_thread(_redis_client_or_none)
 
         # Триггер деградации считается ПО КАНДИДАТАМ ВОЛНЫ, а не по региону.
         # Пока движок жив, свежие посты судит `prepublish` этой же волны, и они
@@ -755,11 +767,14 @@ async def apply_wave_selection(
             # Серия пропущенных волн прерывается: эта волна не пропущена.
             if redis_client is not None:
                 try:
-                    redis_client.delete(_skip_key(region_code, theme))
+                    await asyncio.to_thread(redis_client.delete, _skip_key(region_code, theme))
                 except Exception:  # noqa: BLE001
                     pass
         else:
-            mode, need_alert = decide_mode(
+            # ``decide_mode`` ходит в Redis синхронным клиентом — из корутины
+            # он заблокировал бы поток петли (P253). В поток.
+            mode, need_alert = await asyncio.to_thread(
+                decide_mode,
                 publish_lips=set() if wave_unjudged else publish_lips,
                 region_code=region_code,
                 theme=theme,

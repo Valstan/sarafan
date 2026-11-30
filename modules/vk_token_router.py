@@ -954,29 +954,29 @@ async def get_healthy_read_token() -> Optional[str]:
         return cand.token if cand else None
 
 
-def get_active_parse_tokens_sync() -> Dict[str, str]:
-    """Sync-friendly обёртка над ``get_active_parse_tokens``.
+async def get_active_parse_tokens_map() -> Dict[str, str]:
+    """``{name: token}`` годных для READ — со своей сессией, без sync-моста.
 
-    Подразумевает наличие активного event-loop'а (Celery task через
-    ``utils.celery_asyncio.run_coro`` — обычный кейс на проде).
+    **Почему это async, а не sync-обёртка (P253).** Мост
+    ``get_active_parse_tokens_sync`` был последним sync→``run_coro`` мостом в
+    коде: он звал ``run_coro`` изнутри себя, и любой вызов из корутины
+    падал (мост глотал исключение и молча откатывался на env — так в 2026-08
+    роутер перестал быть источником истины для discovery). Правильная форма —
+    **прямой await** внутри корутины, которой нужен токен.
 
-    Основной источник — БД (см. ``get_active_parse_tokens``). env ``VK_TOKENS``
-    остаётся только аварийным fallback'ом на случай недоступной БД в горячем
-    пути парсинга — чтобы случайная DB-ошибка не обнулила токены. Если env
-    позже почистят (токены живут в БД) — fallback вернёт пусто, парсинг
-    залогирует отсутствие токенов; это допустимая деградация при DB-down.
+    Поведение потребителя не меняется: источник — БД, env ``VK_TOKENS``
+    остаётся аварийным fallback'ом на случай недоступной БД в горячем пути
+    парсинга (чтобы случайная DB-ошибка не обнулила токены). Если env потом
+    почистят (токены живут в БД) — вернётся пусто, парсинг залогирует
+    отсутствие токенов; это допустимая деградация при DB-down.
     """
     from config.runtime import VK_TOKENS
 
     try:
         from database.connection import AsyncSessionLocal
-        from utils.celery_asyncio import run_coro
 
-        async def _impl() -> Dict[str, str]:
-            async with AsyncSessionLocal() as s:
-                return await get_active_parse_tokens(s)
-
-        return run_coro(_impl())
+        async with AsyncSessionLocal() as s:
+            return await get_active_parse_tokens(s)
     except Exception as e:  # pragma: no cover — defensive
-        logger.warning("get_active_parse_tokens_sync fallback to env-only: %s", e)
+        logger.warning("get_active_parse_tokens_map fallback to env-only: %s", e)
         return {k: v for k, v in (VK_TOKENS or {}).items() if v}

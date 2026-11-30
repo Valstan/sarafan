@@ -13,12 +13,26 @@
 («This event loop is already running» из ``run_until_complete``), поэтому
 вызывающий код читал его как «непонятная ошибка» и уходил в свой fallback.
 Именно так ``tasks/discovery_tasks`` годами брал VK-токены из env мимо
-маршрутизатора (расход уезжал в отчёт `/tokens` строкой ``UNKNOWN:<fp>``,
+маршрутизатора (расход уезжал в отчёт `/tokens` строкой `UNKNOWN:<fp>`,
 найдено 2026-08-31).
 
 Отсюда форма проверки: мало убедиться, что вызов падает — он падал и до
 починки. Проверяем ИМЕННО ТЕКСТ, потому что разница между двумя отказами и
 была ценой дефекта.
+
+**Что изменилось 30.11 (P253, вариант 1 разбора п.3).** Раньше петлю брали
+под мьютексом: второй поток ждал освобождения и мог не дождаться, а «петля
+занята» вообще была возможна — держателем оказывался кто угодно (живой
+замер 27.11 06:47: поток ETA-таймера celery ``Timer-1``). Теперь петлю
+крутит **один поток-владелец**, а ``run_coro`` из любого потока кладёт
+корутину в его очередь и ждёт результат.
+
+Отсюда **явное изменение смысла** одного из старых тестов: сценарий «петлю
+занял другой поток» больше не приводит к отказу — он приводит к результату.
+Тест переписан под новый контракт (см.
+``test_foreign_loop_elsewhere_does_not_break_run_coro``) и дополнен новым
+(``test_run_coro_refuses_when_the_shared_loop_is_taken_by_a_foreign_thread``),
+который проверяет единственный оставшийся отказ этого класса.
 """
 
 from __future__ import annotations
@@ -59,7 +73,7 @@ async def test_run_coro_refuses_inside_running_loop() -> None:
     До починки здесь поднималось ``RuntimeError`` из ``run_until_complete``
     («This event loop is already running» / «Cannot run the event loop while
     another loop is running»), то есть тест на факт исключения был бы зелёным
-    и на сломанном сторо́же. Регресс ловит только сверка текста.
+    и на сломанном сторо́же. Регресс ловит только сверку текста.
     """
 
     async def _noop() -> None:
@@ -73,69 +87,99 @@ async def test_run_coro_refuses_inside_running_loop() -> None:
         coro.close()
 
 
-def test_run_coro_refuses_when_loop_busy_in_another_thread() -> None:
-    """Цикл занят ДРУГИМ потоком — отказ СВОИМ сообщением (P253).
+def test_run_coro_executes_coroutine_in_the_owner_thread() -> None:
+    """Корут��ну крутит владелец петли, а не вызывающий поток.
 
-    Живой дефект боевого контура: общий ``_loop`` держал другой поток, и
-    ``run_until_complete`` падал с ЧУЖИМ текстом «This event loop is already
-    running» — вызывающий код читал это как «непонятная ошибка» и уходил в
-    fallback. Лента хаба падала 100 % попыток.
-
-    Регресс ловит сверку ТЕКСТА: чужое сообщение asyncio означает, что
-    полного сторожа нет.
+    Это и есть смысл починки: петля — ресурс на процесс, и владеет им один
+    поток. Если корутина по-прежнему исполнялась бы в потоке вызова, то
+    «петля занята» осталась бы возможна (а именно это и ломало ленту хаба).
     """
 
-    async def _noop() -> None:
-        return None
+    async def _where() -> str:
+        return threading.current_thread().name
 
-    # Занимаем петлю из отдельного потока — ровно та ситуация, что давала
-    # «This event loop is already running» на боевом контуре.
+    assert run_coro(_where()) == "setka-loop-owner"
+
+
+def test_foreign_loop_elsewhere_does_not_break_run_coro() -> None:
+    """Чужая петля в другом потоке — НЕ мешает ``run_coro``.
+
+    **Смысл теста изменился явно (P253, 30.11).** Раньше он требовал отказа:
+    подменить общую петлю петлёй, которую крутит чужой поток, и ждать
+    «This event loop is already running». Теперь такого класса не существует:
+    общая петля принадлежит потоку-владельцу, и чужая петля рядом — не
+    коллизия, а просто посторонняя петля.
+
+    Поэтому здесь проверяется противоположное: результат **есть**, и он
+    верный. Отказ этого класса остался ровно один — его проверяет следующий
+    тест.
+    """
+    import utils.celery_asyncio as celery_asyncio
+
+    async def _answer() -> int:
+        return 42
+
+    busy = asyncio.new_event_loop()
     holder_ready = threading.Event()
-    release = threading.Event()
 
     def _hold_loop() -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.call_soon(holder_ready.set)
+        asyncio.set_event_loop(busy)
+        busy.call_soon(holder_ready.set)
         try:
-            loop.run_forever()
+            busy.run_forever()
         finally:
-            loop.close()
+            busy.close()
 
     thread = threading.Thread(target=_hold_loop, daemon=True)
     thread.start()
     assert holder_ready.wait(timeout=10), "поток-держатель не поднялся"
 
+    try:
+        assert run_coro(_answer()) == 42, "чужая петля не должна ломать run_coro"
+        # И общая петля — та же самая, что и была: пул asyncpg не рвётся.
+        assert celery_asyncio.shared_loop() is not None
+    finally:
+        busy.call_soon_threadsafe(busy.stop)
+        thread.join(timeout=5)
+
+
+def test_run_coro_refuses_when_the_shared_loop_is_taken_by_a_foreign_thread() -> None:
+    """Общую петлю увёл чужой поток — отказ СВОИМ сообщением.
+
+    Это единственный отказ этого класса, который остался: петля у процесса
+    одна, и если её крутит кто-то чужой, мы не можем её взять. Отказываем
+    своим текстом с диагностикой держателя — не чужим «This event loop is
+    already running».
+    """
     import utils.celery_asyncio as celery_asyncio
 
-    original = celery_asyncio._loop
-    busy = asyncio.new_event_loop()
-    celery_asyncio._loop = busy
-    try:
-        # Эмулируем «петлю занял другой поток»: запускаем петлю в фоне.
-        busy_thread = threading.Thread(target=busy.run_forever, daemon=True)
-        busy_thread.start()
-        try:
-            # Ждём, пока петля реально станет «занятой».
-            for _ in range(100):
-                if busy.is_running():
-                    break
-                threading.Event().wait(0.01)
-            assert busy.is_running(), "петля не оказалась занятой"
+    async def _noop() -> None:
+        return None
 
-            coro = _noop()
-            try:
-                with pytest.raises(RuntimeError, match=_BUSY_MESSAGE):
-                    run_coro(coro)
-            finally:
-                coro.close()
+    # Гарантируем, что владелец поднят и держит общую петлю.
+    run_coro(_noop())
+    loop = celery_asyncio.shared_loop()
+    assert loop is not None
+
+    # Теперь уводим петлю у владельца: её крутит посторонний поток.
+    stolen = threading.Thread(target=loop.run_forever, daemon=True)
+    stolen.start()
+    try:
+        for _ in range(200):
+            if getattr(loop, "_thread_id", None) is not None:
+                break
+            time.sleep(0.01)
+        assert getattr(loop, "_thread_id", None) is not None, "петлю не удалось увести"
+
+        coro = _noop()
+        try:
+            with pytest.raises(RuntimeError, match=_BUSY_MESSAGE):
+                run_coro(coro)
         finally:
-            busy.call_soon_threadsafe(busy.stop)
-            busy_thread.join(timeout=5)
+            coro.close()
     finally:
-        celery_asyncio._loop = original
-        release.set()
-        thread.join(timeout=5)
+        loop.call_soon_threadsafe(loop.stop)
+        stolen.join(timeout=5)
 
 
 def test_run_coro_waits_for_busy_loop_instead_of_failing() -> None:
@@ -146,7 +190,8 @@ def test_run_coro_waits_for_busy_loop_instead_of_failing() -> None:
     второй получал отказ, и задача падала целиком — а для мамы волны это «волна
     не пошла вообще» (26.11 так умерли 5 мам-задач).
 
-    Теперь петля — ресурс на процесс: её крутят по очереди, второй ждёт.
+    Теперь петля — ресурс на процесс: её крутит владелец, а второй встаёт в
+    очередь и получает свой результат.
     """
     import utils.celery_asyncio as celery_asyncio
 
@@ -176,7 +221,56 @@ def test_run_coro_waits_for_busy_loop_instead_of_failing() -> None:
     assert holder_done.is_set(), "держатель петли не закончил"
     assert set(results) == {"первый", "второй"}, f"результаты: {results}"
     # Петля та же самая — пул asyncpg не должен рваться.
-    assert celery_asyncio._loop is not None
+    assert celery_asyncio.shared_loop() is not None
+
+
+def test_run_coro_from_another_thread_gets_result_while_the_loop_is_busy() -> None:
+    """Главный сценарий промта: чужой поток зовёт ``run_coro``, петля занята.
+
+    Раньше второй поток получал отказ (или таймаут ожидания мьютекса) — и
+    задача падала целиком. Теперь: результат есть, отказа нет, таймаута нет.
+
+    Это ровно тот приём, который ломал ленту хаба 26.11 («This event loop is
+    already running», 47 отказов из 47 попыток).
+    """
+    import utils.celery_asyncio as celery_asyncio
+
+    async def _slow() -> str:
+        await asyncio.sleep(1.5)
+        return "держатель"
+
+    async def _quick() -> str:
+        return "позвонивший"
+
+    holder_ready = threading.Event()
+    holder_result: list[str] = []
+
+    def _holder() -> None:
+        holder_result.append(run_coro(_slow()))
+        holder_ready.set()
+
+    holder = threading.Thread(target=_holder, daemon=True)
+    holder.start()
+    # Ждём, пока корутина действительно пошла в работу (петля занята).
+    for _ in range(200):
+        if celery_asyncio.is_owner_thread() and _busy(celery_asyncio):
+            break
+        time.sleep(0.01)
+
+    caller_result = run_coro(_quick())
+
+    holder.join(timeout=15)
+    assert holder_ready.is_set(), "держатель не закончил"
+    assert holder_result == ["держатель"], f"результат держателя: {holder_result}"
+    assert (
+        caller_result == "позвонивший"
+    ), f"вызывающий получил {caller_result!r} — это и есть отказ/таймаут"
+
+
+def _busy(celery_asyncio) -> bool:
+    """Крутится ли общая петля прямо сейчас (значит, владелец её держит)."""
+    loop = celery_asyncio.shared_loop()
+    return loop is not None and getattr(loop, "_thread_id", None) is not None
 
 
 def test_run_coro_two_threads_share_one_loop_without_errors() -> None:
@@ -211,4 +305,14 @@ def test_run_coro_two_threads_share_one_loop_without_errors() -> None:
 
     assert not errors, f"отказы недопустимы: {errors}"
     assert sorted(results) == [1, 2], f"результаты: {results}"
-    assert celery_asyncio._loop is not None
+    assert celery_asyncio.shared_loop() is not None
+
+
+def test_run_coro_propagates_the_exception_from_the_coroutine() -> None:
+    """Отказ корутины доходит до вызывающего — как раньше."""
+
+    async def _boom() -> None:
+        raise ValueError("упс")
+
+    with pytest.raises(ValueError, match="упс"):
+        run_coro(_boom())

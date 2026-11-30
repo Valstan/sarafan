@@ -376,11 +376,12 @@ async def _download_videos(
     # если Valstan/Vita сейчас в cooldown, не подсовываем их в rotator.
     #
     # Зовём async-функцию роутера напрямую: мы внутри ``async def``, а
-    # sync-мост ``get_active_parse_tokens_sync`` на крутящейся петле падает и
-    # молча откатывается на env (тот же дефект, что чинится в
+    # sync-мост ``get_active_parse_tokens_sync`` на крутящейся петле падал и
+    # молча откатывался на env (тот же дефект, что чинится в
     # ``tasks/discovery_tasks._pick_parse_token``). Здесь он в отчёт `/tokens`
     # не попадал только потому, что ``VKTokenRotatorAsync`` расход вообще не
-    # считает, — но источник токенов подменялся ровно так же.
+    # считает, — но источник токенов подменялся ровно так же. Мост убран
+    # совсем (P253, 30.11).
     from database.connection import AsyncSessionLocal
     from modules.vk_token_router import get_active_parse_tokens
 
@@ -694,6 +695,37 @@ async def _collect_posts(
     return collected, owner_label
 
 
+async def _collect_posts_for_job(
+    *,
+    source: str,
+    date_from: Optional[str],
+    date_to: Optional[str],
+    limit: int,
+    job_id: str,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """Собрать посты, взяв токены **прямым await** (без sync-моста).
+
+    Раньше токены брал ``get_active_parse_tokens_sync`` — sync-мост, который
+    звал ``run_coro`` изнутри себя и падал на крутящейся петле (P253). Теперь
+    токены читаются прямой корутиной, а потребитель ведёт себя так же.
+    """
+    from modules.vk_token_router import get_active_parse_tokens_map
+
+    # Фильтр disabled-токенов через TokenPolicy (миграция 014).
+    tokens = [token for token in (await get_active_parse_tokens_map()).values() if token]
+    if not tokens:
+        raise ValueError("VK токены не настроены или все в cooldown")
+
+    return await _collect_posts(
+        tokens=tokens,
+        source=source,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        job_id=job_id,
+    )
+
+
 @app.task(name="tasks.parsing_tasks.parse_vk_posts_task")
 def parse_vk_posts_task(job_id: str, payload: Dict[str, Any]):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -720,13 +752,6 @@ def parse_vk_posts_task(job_id: str, payload: Dict[str, Any]):
     _set_job(job_id, status)
 
     try:
-        # Фильтр disabled-токенов через TokenPolicy (миграция 014).
-        from modules.vk_token_router import get_active_parse_tokens_sync
-
-        tokens = [token for token in get_active_parse_tokens_sync().values() if token]
-        if not tokens:
-            raise ValueError("VK токены не настроены или все в cooldown")
-
         download_attachments = bool(payload.get("download_attachments", True))
         include = {
             "text": payload.get("include_text", True),
@@ -741,8 +766,7 @@ def parse_vk_posts_task(job_id: str, payload: Dict[str, Any]):
         include_download = include
 
         posts, owner_label = run_coro(
-            _collect_posts(
-                tokens=tokens,
+            _collect_posts_for_job(
                 source=payload.get("source", ""),
                 date_from=payload.get("date_from"),
                 date_to=payload.get("date_to"),
