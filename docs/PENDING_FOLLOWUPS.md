@@ -122,6 +122,8 @@
 
 ## 🟡 Техдолги
 
+- **P270** [🟡 Гейт «свой район или не его» для нового региона решает только имя — город не сверяется](pending/P270-gate-svoy-rayon-ne-rabotaet-dlya-novogo-regiona.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
+- **P269** [🟡 Маркер района теряется на дефисе в названии: у «МАРИ-ТУРЕКСКИЙ» маркера нет](pending/P269-marker-rajona-teryaet-desfis-v-nazvanii.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский — за владельцем](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P265** [🟡 Гард памяти движка на Windows мерял свободную RAM вместо запаса коммита](pending/P265-gard-pamyati-na-windows-meryal-ram-a-ne-zapas-komita.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
