@@ -34,6 +34,18 @@ health `http://127.0.0.1:8000/api/health/full`.
    проверить, что новый код действительно в воркерах (регрессия движка, PR
    #1297, встаёт только после рестарта).
 
+## Миграции на этой машине (уточнение 30.11)
+
+`scripts/migrate.py` на локальной Windows-машине **нерабочий**: его раннер —
+`sudo -u postgres psql -d setka` (Linux-стиль, и база тут называется `sarafan`,
+а не `setka`). Поэтому книжку `applied_migrations` ведём **вручную**: саму миграцию —
+`psql -v ON_ERROR_STOP=1 -f database\migrations\<файл>.sql`, запись в журнал —
+`INSERT INTO applied_migrations (filename, sha256) VALUES (...) ON CONFLICT
+(filename) DO UPDATE SET sha256 = EXCLUDED.sha256, applied_at = CURRENT_TIMESTAMP`.
+Готовый пример с sha256 и командами отката — §4
+[`docs/regions/mari-el-batch1-inventory.md`](../regions/mari-el-batch1-inventory.md)
+(миграция 120, порция Марий Эла).
+
 ## Что делать
 
 1. **Переписать `.claude/commands/reliz.md` под стенд:** `git pull` → (миграции,
