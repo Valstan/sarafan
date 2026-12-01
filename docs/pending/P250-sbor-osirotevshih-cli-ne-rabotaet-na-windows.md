@@ -40,6 +40,98 @@
 
 ## Как это выглядело ДО правки (разбор 01.12)
 
+### Ключевые места (код-цитаты)
+
+**Сборщик** — `modules/minimax_cli_reap.py` (старая ревизия, `origin/main`):
+
+```python
+#: ``PPid``, который означает «родителя нет» — процесс осиротевший.
+ORPHAN_PPID = 1
+
+def find_orphan_cli_pids(proc_root: Path = PROC_ROOT) -> List[int]:
+    found: List[int] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return found                      # ← на Windows /proc нет ⇒ тишина
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        if _read_text(entry / "comm").strip() != CLI_COMM:
+            continue
+        status = _read_text(entry / "status")
+        if not status:
+            continue
+        if _status_field(status, "State").startswith("Z"):
+            continue
+        if _status_field(status, "PPid") != str(ORPHAN_PPID):
+            continue                      # ← единственный признак «осиротел»
+        found.append(int(entry.name))
+    return sorted(found)
+```
+
+**Место вызова №1** — `modules/minimax_engine.py` (перед каждым вызовом CLI):
+
+```python
+        try:
+            minimax_cli_reap.reap_orphan_cli()
+        except Exception:  # noqa: BLE001 — уборка не должна ломать вызов
+            logger.debug("minimax: уборка осиротевших CLI не удалась", exc_info=True)
+```
+
+**Место вызова №2** — `tasks/celery_app.py` (на старте воркера, сигнал `worker_ready`):
+
+```python
+    try:
+        from modules import minimax_cli_reap
+
+        report = minimax_cli_reap.reap_orphan_cli()
+        if report.get("killed"):
+            logger.warning("minimax: на старте воркера снято осиротевших CLI: %s", report["killed"])
+    except Exception:
+        logger.debug("reap_orphan_minimax_cli failed", exc_info=True)
+```
+
+**Теперь** — те же места после правки:
+
+```python
+# modules/minimax_engine.py
+        try:
+            minimax_cli_reap.reap_orphan_cli_platform()
+        except Exception:  # noqa: BLE001 — уборка не должна ломать вызов
+            logger.warning("minimax: уборка осиротевших CLI не удалась", exc_info=True)
+
+# tasks/celery_app.py
+        minimax_cli_reap.reap_orphan_cli_platform()
+```
+
+Признак на Windows (`modules/minimax_cli_reap.py`, `_parent_is_dead`):
+
+```python
+    if parent.create_time is not None and proc.create_time is not None:
+        return parent.create_time > proc.create_time   # PID переиспользован ⇒ родитель умер
+```
+
+Проверка перед убийством (`_verify_before_kill`):
+
+```python
+        if abs(live_create_time - snapshot.create_time) > 0.001:
+            return False, "PID переиспользован — процесс создан позже"
+    ...
+    if cmdline and not _is_engine_cli_cmdline(cmdline):
+        return False, "командная строка изменилась — это не клиент движка"
+```
+
+Отказ вместо тишины (`_log_unavailable`):
+
+```python
+    logger.warning(
+        "minimax: сбор осиротевших CLI НЕ РАБОТАЕТ — %s: признак «родитель умер» "
+        "определить не удалось, утечка процессов не отслеживается",
+        reason or "причина неизвестна",
+    )
+```
+
 **(а) Чем определялся «осиротевший».** Только по Linux-признаку: `comm` процесса
 равен `minimax-code` **и** `PPid` = 1 (`modules/minimax_cli_reap.py:69-92`).
 На Windows этот путь не существует вовсе: `PROC_ROOT = Path("/proc")` не
