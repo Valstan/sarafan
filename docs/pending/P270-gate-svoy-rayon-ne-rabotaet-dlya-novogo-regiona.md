@@ -290,7 +290,7 @@ AssertionError: assert ['live_tok'] == ['dead_tok', 'live_tok']
    `kiknur`, «Челябинск» в `muslyumovsky` и др.). Это отдельная дыра старого
    кода (`if place.known:` требует района), и она **вне объёма промта**:
    приёмка прямо требует неизменного поведения у регионов с главной группой.
-   Вынесено в [P272](P272-gorod-bez-rajona-prohodit-po-imени-u-regiona-s-glavnoy-gruppoy.md).
+   Вынесено в [P272](P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md).
 3. **Три группы пула Марий Эл с городом Казань** («Попутчики Мари-Турек -
    Казань», «ХЛЕБНИКОВО - МОЯ РОДИНА!!!», «По пути Казань - Шоруньжа») — по
    правилу они «чужие» (город в Татарстане). Решение за владельцем: `--allow-foreign`
