@@ -122,7 +122,6 @@
 
 ## 🟡 Техдолги
 
-- **P272** [🟡 У региона с главной группой группа с известным городом, но без района проходит по имени](pending/P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P271** [🟡 Путь по локалитетам даёт «свой» в чужом районе: общий ключ сети («Турек»)](pending/P271-lokalitety-obshchiy-klyuch-seti-dayot-svoy-v-chuzhom-rayone.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский — за владельцем](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
