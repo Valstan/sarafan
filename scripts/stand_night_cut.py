@@ -1072,6 +1072,7 @@ def build_coverage(
         logs_reason = "журнал не покрывает ночь (обнулён на рестарте, P257): %s" % ", ".join(
             uncovered
         )
+    logs_usable = bool(spans) and not missing and not uncovered
 
     wave_spans = [span for span in spans if "wave" in span["name"]]
     covered_slots: Dict[str, bool] = {}
@@ -1092,6 +1093,10 @@ def build_coverage(
         digest_reason = ""
     elif digest_source:
         digest_reason = "прочитано вне живой базы: %s" % digest_source
+    elif logs_usable:
+        # Базы нет, но журнал воркеров жив: сборники считаются по нему — это
+        # запасной источник, и покрытие должно говорить об этом прямо.
+        digest_reason = "живая база недоступна — сборники посчитаны по журналу воркеров"
     else:
         digest_reason = "живая база недоступна — журнал публикаций не прочитан"
 
@@ -1101,7 +1106,7 @@ def build_coverage(
     sources = {
         "worker_logs": {
             "read": bool(spans),
-            "usable": bool(spans) and not missing and not uncovered,
+            "usable": logs_usable,
             "reason": logs_reason,
         },
         "wave_log": {
