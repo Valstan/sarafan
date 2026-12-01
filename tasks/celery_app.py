@@ -205,6 +205,7 @@ app = Celery(
         "tasks.broadcast_tasks",  # сетевая рассылка: диспетчер-публикатор (brain 2026-06-14)
         "tasks.promo_tasks",  # раскрутка молодых сообществ (заказ владельца 2026-08-28)
         "tasks.digest_tasks",  # вечерняя сводка «Короткой строкой» (P182, 20.10)
+        "tasks.night_cut_tasks",  # ночной срез боевой ночи (прибор, Промт КАРМАНА #448)
     ],
 )
 app.config_from_object("config.celery_config")
@@ -2702,6 +2703,40 @@ app.conf.beat_schedule = {
         "schedule": crontab(minute=40, hour=21),
         "options": {
             "expires": 7200,
+            "catchup": False,
+        },
+    },
+    # --- Ночной срез боевой ночи (прибор scripts/stand_night_cut.py) -------
+    # Гейт приёмки ночи снимался **вручную**: прибор не звал ни один процесс,
+    # в beat его не было, в планировщике Windows его тоже не было — все следы
+    # в `logs/night_cut_*` остались от ручных запусков, а за две ночи подряд
+    # вердикта не оказалось вовсе. Теперь прибор ходит сам:
+    #   ① 19:45 — окно подготовки 19:40–21:40: снимок журналов и база хвоста;
+    #   ② 23:55 — вердикт (ночь закрывается в 23:50);
+    #   ③ 06:05 — добивка, если ночной прогон пропущен (машина была выключена).
+    # Включение в расписание **живой машины** — за владельцем (гейт #025):
+    # команды и порядок — в docs/ops/NIGHT_CUT.md.
+    "stand-night-cut-prepare": {
+        "task": "tasks.night_cut_tasks.run_night_cut",
+        "schedule": crontab(minute=45, hour=19),
+        "options": {
+            "expires": 3600,
+            "catchup": False,
+        },
+    },
+    "stand-night-cut-verdict": {
+        "task": "tasks.night_cut_tasks.run_night_cut",
+        "schedule": crontab(minute=55, hour=23),
+        "options": {
+            "expires": 3600,
+            "catchup": False,
+        },
+    },
+    "stand-night-cut-catchup": {
+        "task": "tasks.night_cut_tasks.run_night_cut",
+        "schedule": crontab(minute=5, hour=6),
+        "options": {
+            "expires": 3600,
             "catchup": False,
         },
     },

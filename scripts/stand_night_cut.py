@@ -34,8 +34,20 @@
 сейчас: ночью это окно ночи, днём — окно вчерашней ночи. Точный интервал задаётся
 ``--since``/``--until`` (время московское).
 
-Код возврата: **0** — все гейты зелёные, **1** — есть провалы, **2** — данных не
-хватило, чтобы судить (логов нет или окно пустое).
+Код возврата: **0** — все гейты зелёные, **1** — есть настоящие провалы,
+**2** — данных не хватило, чтобы судить (логов нет, окно пустое, часть гейтов
+нечем судить).
+
+**Три состояния гейта (правка 01.12).** Раньше у гейта было два состояния —
+«прошёл» и «провалился», и из-за этого инструмент **краснел на здоровой ноче**:
+журнал юнитов обнуляется на рестарте (P257), и «в логе 0 отбрасываний» или
+«в логе 0 выполненных волн» выглядело как провал. Теперь у гейта **три**
+состояния: пройден, провален и **«нечем судить»** — данных нет. «Нечем судить»
+не провал и не «зелёный»: это отдельная строка в отчёте и в вердикте, с
+указанием, **какого** источника данных нет. Гейт при этом **не снимается** —
+меняется его вердикт, а не его наличие. Строка «покрытие» говорит, какие
+источники читались, какие пусты и сколько гейтов судимо; неполный вердикт
+никогда не бывает зелёным.
 
 Канон: P253 (общий event-loop), P254 (читать живые логи), P257 (логи обнуляются
 на рестарте), ADR-0022 (публикационные слоты в очереди ``wave``).
@@ -146,6 +158,38 @@ BASELINE_DEFINITION = "night-own-v2"
 #: Дневные волны (`novost`, `kultura`, `reklama`, `union`, `detsad`) и лента
 #: хаба (`copy`/`setka`) к ночи не относятся: их задачи лежат в хвосте весь день.
 NIGHT_WAVE_THEMES = ("admin", "sport")
+
+#: Три состояния гейта. Раньше их было два («прошёл»/«провалился»), и из-за
+#: этого инструмент **краснел на здоровой ноче**: журнал юнитов обнуляется на
+#: рестарте (P257), и отсутствие данных выглядело как провал. Отсутствие
+#: данных — это третье состояние, а не провал (P260, правка 01.12).
+GATE_PASS = "pass"
+GATE_FAIL = "fail"
+GATE_UNKNOWN = "unknown"
+
+#: Вердикт не может быть зелёным, если судимо меньше половины гейтов:
+#: сомнение трактуется как «не судим», а не как «пройден».
+MIN_JUDGED_PCT = 50.0
+
+#: Источники данных ночного среза — по ним строится строка покрытия.
+SOURCE_TITLES = {
+    "worker_logs": "логи воркеров",
+    "wave_log": "лог волнового юнита",
+    "publications_db": "журнал публикаций (published_posts)",
+    "baseline": "база хвоста (night_cut_baseline.json)",
+    "redis": "хвост и очереди (Redis)",
+    "neural_journal": "журнал расхода (neural_usage.jsonl)",
+}
+
+#: Порядок источников в строке покрытия — от «живых данных» к служебным.
+SOURCE_ORDER = (
+    "worker_logs",
+    "wave_log",
+    "publications_db",
+    "baseline",
+    "redis",
+    "neural_journal",
+)
 
 
 def parse_ts(line: str) -> Optional[datetime]:
@@ -888,6 +932,232 @@ def load_env_files() -> int:
     return load_local_env()
 
 
+def gate_status(gate: Dict[str, Any]) -> str:
+    """Состояние гейта: «пройден», «провален» или «нечем судить».
+
+    Читает и новый формат (поле ``status``), и старый, где состояний было два:
+    ``ok=False`` при ``judged=False`` — это и есть «нечем судить». Старые
+    отчёты остаются читаемыми, новые — совместимы со старым парсером.
+    """
+    status = gate.get("status")
+    if status in (GATE_PASS, GATE_FAIL, GATE_UNKNOWN):
+        return status
+    if not gate.get("judged", True):
+        return GATE_UNKNOWN
+    return GATE_PASS if gate.get("ok") else GATE_FAIL
+
+
+def _gate(
+    gate_id: str,
+    title: str,
+    value: Any,
+    expect: Any,
+    ok: bool,
+    judged: bool,
+    note: str,
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Гейт в общем виде: два состояния + третье («нечем судить»).
+
+    Старые поля (``ok``, ``judged``) остаются на месте — старый парсер должен
+    открывать новый отчёт (P260, правка 01.12).
+    """
+    if not judged:
+        status = GATE_UNKNOWN
+    elif ok:
+        status = GATE_PASS
+    else:
+        status = GATE_FAIL
+    return {
+        "id": gate_id,
+        "title": title,
+        "value": value,
+        "expect": expect,
+        "ok": bool(ok),
+        "judged": bool(judged),
+        "status": status,
+        "reason": reason,
+        "note": note,
+    }
+
+
+def log_span(name: str, lines: Iterable[str]) -> Dict[str, Any]:
+    """Размах журнала юнита: с какой по какую строку он дотягивается.
+
+    Берутся **все** строки файла, а не только строки окна: так видно, что
+    журнал был обнулён на рестарте (P257) и ночь не покрыта. Обнулённый
+    журнал — это не «нулевой отчёт», а **нет данных**.
+    """
+    stats = scan_lines(lines)
+    return {
+        "name": name,
+        "first_ts": stats["first_ts"],
+        "last_ts": stats["last_ts"],
+        "lines_total": stats["lines_total"],
+    }
+
+
+def span_covers_window(
+    span: Dict[str, Any],
+    since: datetime,
+    until: Optional[datetime],
+) -> bool:
+    """Покрывает ли журнал окно ночи целиком.
+
+    Допуск — в пределах окна слота (10 минут): журнал может начаться парой
+    минут позже слота сводки, это ещё не «обнуление на рестарте».
+    """
+    first_ts = span.get("first_ts")
+    last_ts = span.get("last_ts")
+    if first_ts is None or last_ts is None:
+        return False
+    if first_ts > since + SLOT_WINDOW:
+        return False
+    if until is not None and last_ts < until - SLOT_WINDOW:
+        return False
+    return True
+
+
+def span_covers_slot(span: Dict[str, Any], slot: datetime) -> bool:
+    """Покрыт ли слот журналом: в нём есть строки и до слота, и после него."""
+    first_ts = span.get("first_ts")
+    last_ts = span.get("last_ts")
+    if first_ts is None or last_ts is None:
+        return False
+    return first_ts <= slot <= last_ts
+
+
+def build_coverage(
+    *,
+    spans: List[Dict[str, Any]],
+    expected_logs: Iterable[str],
+    since: datetime,
+    until: Optional[datetime],
+    slots: List[Dict[str, Any]],
+    digest_db: Optional[Dict[str, Any]],
+    digest_source: str = "",
+    baseline: Optional[Dict[str, Any]] = None,
+    redis_stats: Optional[Dict[str, Any]] = None,
+    neural_journal_exists: bool = False,
+    window_reached: bool = True,
+) -> Dict[str, Any]:
+    """Покрытие ночи данными: что читалось, что пусто и чем это мешает судить.
+
+    **Зачем.** Гейт, для которого данных нет, должен говорить «нечем судить»,
+    а не «провал». Но «нечем судить» без объяснения — тоже ложь: человек
+    должен видеть, **какой** источник пуст и **почему** (журнал обнулён на
+    рестарте, база не снята, окно не наступило).
+    """
+    if not window_reached:
+        # Окно ночи ещё не наступило: данных нет и быть не может — судить не о чем.
+        sources = {
+            source_id: {
+                "read": False,
+                "usable": False,
+                "reason": "окно ночи ещё не наступило",
+            }
+            for source_id in SOURCE_ORDER
+        }
+        sources["wave_log"]["slots"] = {str(slot.get("name")): False for slot in slots}
+        return {"sources": sources, "window_reached": False}
+
+    found_names = {span["name"] for span in spans}
+    missing = [name for name in expected_logs if name not in found_names]
+    uncovered = [span["name"] for span in spans if not span_covers_window(span, since, until)]
+
+    logs_reason = ""
+    if missing:
+        logs_reason = "лог юнита не найден: %s" % ", ".join(missing)
+    elif uncovered:
+        logs_reason = "журнал не покрывает ночь (обнулён на рестарте, P257): %s" % ", ".join(
+            uncovered
+        )
+
+    wave_spans = [span for span in spans if "wave" in span["name"]]
+    covered_slots: Dict[str, bool] = {}
+    for slot in slots:
+        moment = parse_iso_moment(str(slot.get("slot")))
+        covered_slots[str(slot.get("name"))] = any(
+            span_covers_slot(span, moment) for span in wave_spans
+        )
+
+    wave_reason = ""
+    if not wave_spans:
+        wave_reason = "лог волнового юнита не найден"
+    elif not span_covers_window(wave_spans[0], since, until):
+        wave_reason = "журнал волнового юнита не покрывает ночь (обнулён на рестарте, P257)"
+
+    digest_reason = ""
+    if digest_db is not None:
+        digest_reason = ""
+    elif digest_source:
+        digest_reason = "прочитано вне живой базы: %s" % digest_source
+    else:
+        digest_reason = "живая база недоступна — журнал публикаций не прочитан"
+
+    redis_stats = redis_stats or {}
+    redis_ok = bool(redis_stats) and "error" not in redis_stats
+
+    sources = {
+        "worker_logs": {
+            "read": bool(spans),
+            "usable": bool(spans) and not missing and not uncovered,
+            "reason": logs_reason,
+        },
+        "wave_log": {
+            "read": bool(wave_spans),
+            "usable": bool(wave_spans) and not wave_reason,
+            "reason": wave_reason,
+            "slots": covered_slots,
+        },
+        "publications_db": {
+            "read": digest_db is not None or bool(digest_source),
+            "usable": digest_db is not None or bool(digest_source),
+            "reason": digest_reason,
+        },
+        "baseline": {
+            "read": baseline is not None,
+            "usable": baseline is not None,
+            "reason": "" if baseline is not None else "база не снята (окно 19:40–21:40 пропущено)",
+        },
+        "redis": {
+            "read": redis_ok,
+            "usable": redis_ok,
+            "reason": "" if redis_ok else "хвост и очереди недоступны",
+        },
+        "neural_journal": {
+            "read": bool(neural_journal_exists),
+            "usable": bool(neural_journal_exists),
+            "reason": "" if neural_journal_exists else "журнала расхода нет на диске",
+        },
+    }
+    return {"sources": sources, "window_reached": True}
+
+
+def coverage_summary(coverage: Dict[str, Any], gates: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Сколько гейтов судимо и какие остались «нечем судить»."""
+    total = len(gates)
+    unknown = [gate["id"] for gate in gates if gate_status(gate) == GATE_UNKNOWN]
+    failed = [gate["id"] for gate in gates if gate_status(gate) == GATE_FAIL]
+    judged = total - len(unknown)
+    pct = (100.0 * judged / total) if total else 0.0
+    summary = dict(coverage or {})
+    summary.update(
+        {
+            "gates_total": total,
+            "gates_judged": judged,
+            "gates_unknown": len(unknown),
+            "gates_failed": len(failed),
+            "judged_pct": round(pct, 1),
+            "unknown_gates": unknown,
+            "failed_gates": failed,
+            "min_judged_pct": MIN_JUDGED_PCT,
+            "complete": pct >= MIN_JUDGED_PCT,
+        }
+    )
+    return summary
+
+
 def build_gates(
     log_stats: Dict[str, Any],
     redis_stats: Dict[str, Any],
@@ -898,99 +1168,233 @@ def build_gates(
     baseline: Optional[Dict[str, Any]] = None,
     slots: Optional[List[Dict[str, Any]]] = None,
     digest_regions: Optional[int] = None,
+    coverage: Optional[Dict[str, Any]] = None,
+    digest_source: str = "",
 ) -> List[Dict[str, Any]]:
-    """Гейты приёмки — те, что в будильнике, но с разделением классов."""
+    """Гейты приёмки — те, что в будильнике, но с разделением классов.
+
+    У каждого гейта **три** состояния: пройден, провален и «нечем судить»
+    (данных нет). Гейт нечем судить остаётся в отчёте и в счётчике — меняется
+    его вердикт, а не его наличие (P260, правка 01.12).
+    """
     revoked = log_stats.get("revoked_by_class") or {"wave": 0, "digest": 0, "other": 0}
     diagnostics = int(log_stats.get("p253_diagnostics") or 0)
     slots = slots or []
-    slots_done = sum(1 for slot in slots if slot.get("ok"))
     published_log = int(log_stats.get("digest_published") or 0)
     # Сборники сводки считаем по журналу публикаций: он переживает обнуление
     # логов на рестарте (P257). Лог — только сверка.
     published = published_log if digest_regions is None else int(digest_regions)
     publication = int(redis_stats.get("publication", 0))
     base_publication = (baseline or {}).get("publication")
-    if base_publication is None:
-        unacked_gate = {
-            "id": "unacked",
-            "title": "в хвосте нет волн/сводки",
-            "value": publication,
-            "expect": 0,
-            "ok": False,
-            "judged": False,
-            "note": (
-                "база не записана в этом окне: запустите скрипт ДО волн, "
-                "чтобы он записал базу, и судите по второму прогону"
-            ),
-        }
+
+    sources = (coverage or {}).get("sources") or {}
+    legacy = coverage is None
+    covered_slots = (sources.get("wave_log") or {}).get("slots") or {}
+
+    def usable(source_id: str) -> bool:
+        source = sources.get(source_id)
+        if source is None:
+            return True  # покрытие не задано (старый вызов) — источник считаем годным
+        return bool(source.get("usable", True))
+
+    def why(source_id: str, fallback: str) -> str:
+        source = sources.get(source_id) or {}
+        return str(source.get("reason") or fallback)
+
+    logs_usable = usable("worker_logs")
+    logs_reason = why("worker_logs", "логи воркеров не покрывают ночь")
+
+    # --- слоты вечерних волн: каждый покрыт своим журналом ------------------
+    slot_states: List[Dict[str, Any]] = []
+    for slot in slots:
+        name = str(slot.get("name"))
+        covered = True if legacy else bool(covered_slots.get(name, False))
+        if not covered:
+            state = "НЕЧЕМ СУДИТЬ"
+        elif slot.get("ok"):
+            state = "ок"
+        else:
+            state = "НЕ ВЫПОЛНЕН"
+        slot_states.append(
+            {"name": name, "ok": bool(slot.get("ok")), "judged": covered, "state": state}
+        )
+    slots_done = sum(1 for item in slot_states if item["judged"] and item["ok"])
+    slots_failed = [item for item in slot_states if item["judged"] and not item["ok"]]
+    slots_unknown = [item for item in slot_states if not item["judged"]]
+    slots_note = ", ".join("%s — %s" % (item["name"], item["state"]) for item in slot_states)
+
+    if slots_failed:
+        waves_status = GATE_FAIL
+        waves_reason = ""
+    elif slots_unknown or not slot_states:
+        # Ни один слот не судится — журнала нет или он не покрывает ночь.
+        # Это «нечем судить», а не провал: доказательств провала нет.
+        waves_status = GATE_UNKNOWN
+        waves_reason = why(
+            "wave_log",
+            "журнал волнового юнита не покрывает слот (обнулён на рестарте, P257)",
+        )
     else:
-        unacked_gate = {
-            "id": "unacked",
-            "title": "в хвосте нет волн/сводки",
-            "value": publication,
-            "expect": int(base_publication),
-            "ok": publication <= int(base_publication),
-            "judged": True,
-            "note": "не вырос относительно базы, записанной до волн",
-        }
+        waves_status = GATE_PASS
+        waves_reason = ""
+
+    # --- гейт по хвосту: без базы сравнивать не с чем -----------------------
+    redis_usable = usable("redis")
+    if base_publication is None:
+        unacked_gate = _gate(
+            "unacked",
+            "в хвосте нет волн/сводки",
+            publication,
+            0,
+            False,
+            False,
+            "база не записана в этом окне: запустите скрипт ДО волн, "
+            "чтобы он записал базу, и судите по второму прогону",
+            reason=why("baseline", "база хвоста не снята (окно 19:40–21:40 пропущено)"),
+        )
+    elif not redis_usable:
+        unacked_gate = _gate(
+            "unacked",
+            "в хвосте нет волн/сводки",
+            publication,
+            int(base_publication),
+            False,
+            False,
+            "хвост недоступен — сравнивать не с чем",
+            reason=why("redis", "хвост и очереди недоступны"),
+        )
+    else:
+        unacked_gate = _gate(
+            "unacked",
+            "в хвосте нет волн/сводки",
+            publication,
+            int(base_publication),
+            publication <= int(base_publication),
+            True,
+            "не вырос относительно базы, записанной до волн",
+        )
+
+    digest_usable = usable("publications_db") or logs_usable
+    paid_usable = usable("neural_journal")
+
+    digest_note = (
+        "регионов со сборником по журналу публикаций (в логе — %d); "
+        "журнал переживает обнуление логов" % published_log
+    )
+    if digest_source:
+        digest_note += "; источник: %s" % digest_source
+
     return [
-        {
-            "id": "p253",
-            "title": "диагностика общего event-loop",
-            "value": diagnostics,
-            "expect": 0,
-            "ok": diagnostics == 0,
-            "judged": True,
-            "note": "коллизии P253 в логах воркеров",
-        },
-        {
-            "id": "revoked_publication",
-            "title": "отброшены волны или сводка",
-            "value": revoked["wave"] + revoked["digest"],
-            "expect": 0,
-            "ok": (revoked["wave"] + revoked["digest"]) == 0,
-            "judged": True,
-            "note": (
-                "потеря публикации; отбрасывание копий периодики (ad_reposts, "
-                "broadcasts) считается отдельно и гейтом не является"
-            ),
-        },
-        {
-            "id": "waves",
-            "title": "вечерние волны выполнены",
-            "value": slots_done,
-            "expect": expect_waves,
-            "ok": slots_done >= expect_waves,
-            "judged": True,
-            "note": "слоты по расписанию: %s"
-            % ", ".join(
-                "%s%s" % (slot["name"], "" if slot.get("ok") else " — НЕ ВЫПОЛНЕН")
-                for slot in slots
-            ),
-        },
-        {
-            "id": "digest",
-            "title": "сборники сводки опубликованы",
-            "value": published,
-            "expect": expect_regions,
-            "ok": published >= expect_regions,
-            "judged": True,
-            "note": (
-                "регионов со сборником по журналу публикаций (в логе — %d); "
-                "журнал переживает обнуление логов" % published_log
-            ),
-        },
+        _gate(
+            "p253",
+            "диагностика общего event-loop",
+            diagnostics,
+            0,
+            diagnostics == 0,
+            logs_usable,
+            "коллизии P253 в логах воркеров",
+            reason="" if logs_usable else logs_reason,
+        ),
+        _gate(
+            "revoked_publication",
+            "отброшены волны или сводка",
+            revoked["wave"] + revoked["digest"],
+            0,
+            (revoked["wave"] + revoked["digest"]) == 0,
+            logs_usable,
+            "потеря публикации; отбрасывание копий периодики (ad_reposts, "
+            "broadcasts) считается отдельно и гейтом не является",
+            reason="" if logs_usable else logs_reason,
+        ),
+        _gate(
+            "waves",
+            "вечерние волны выполнены",
+            slots_done,
+            expect_waves,
+            slots_done >= expect_waves,
+            waves_status != GATE_UNKNOWN,
+            "слоты по расписанию: %s" % slots_note,
+            reason=waves_reason,
+        ),
+        _gate(
+            "digest",
+            "сборники сводки опубликованы",
+            published,
+            expect_regions,
+            published >= expect_regions,
+            digest_usable,
+            digest_note,
+            reason="" if digest_usable else why("publications_db", "журнал публикаций недоступен"),
+        ),
         unacked_gate,
-        {
-            "id": "paid",
-            "title": "платных вызовов DeepSeek",
-            "value": paid["paid_total"],
-            "expect": 0,
-            "ok": paid["paid_total"] == 0,
-            "judged": True,
-            "note": "окно ночи; движок должен отвечать сам",
-        },
+        _gate(
+            "paid",
+            "платных вызовов DeepSeek",
+            paid["paid_total"],
+            0,
+            paid["paid_total"] == 0,
+            paid_usable,
+            "окно ночи; движок должен отвечать сам",
+            reason="" if paid_usable else why("neural_journal", "журнала расхода нет"),
+        ),
     ]
+
+
+def decide_verdict(report: Dict[str, Any]) -> str:
+    """Вердикт ночи.
+
+    Краснеет **только** настоящий провал. «Нечем судить» — отдельная строка,
+    а не молчаливый ноль; неполный вердикт никогда не «зелёный».
+    """
+    mode = report.get("mode")
+    ready_at = str(report.get("ready_at") or "")
+    if mode == "prepare":
+        return "базовый прогон: ночь %s начнётся в 21:40 — суд после %s" % (
+            report.get("night"),
+            ready_at[11:16] or "23:50",
+        )
+    if mode == "active":
+        return "ночь не закончена: последняя волна разводит регионы до %s — суд позже" % (
+            ready_at[11:16] or "23:50"
+        )
+    if not (report.get("coverage") or {}).get("window_reached", True):
+        # Окно ночи ещё не наступило — судить не о чем, и краснить не за что.
+        return "неполный: окно ночи ещё не наступило (ночь %s) — данных нет" % report.get("night")
+
+    gates = report.get("gates") or []
+    coverage = report.get("coverage") or {}
+    failed = [gate for gate in gates if gate_status(gate) == GATE_FAIL]
+    unknown = [gate for gate in gates if gate_status(gate) == GATE_UNKNOWN]
+    total = coverage.get("gates_total", len(gates)) or len(gates)
+    judged = coverage.get("gates_judged", total - len(unknown))
+    pct = coverage.get("judged_pct", 100.0 if not unknown else 0.0)
+
+    if failed:
+        verdict = "провалы: " + ", ".join(str(gate["id"]) for gate in failed)
+        if unknown:
+            verdict += " (нечем судить: %s)" % ", ".join(str(gate["id"]) for gate in unknown)
+        return verdict
+    if unknown:
+        text = "неполный: нечем судить %s — судимо %d из %d гейтов" % (
+            ", ".join(str(gate["id"]) for gate in unknown),
+            judged,
+            total,
+        )
+        if pct < MIN_JUDGED_PCT:
+            text += " (меньше половины гейтов)"
+        return text
+    if pct < MIN_JUDGED_PCT:
+        return "неполный: судимо %d из %d гейтов (меньше половины гейтов)" % (judged, total)
+    return "pass"
+
+
+def verdict_exit_code(verdict: str) -> int:
+    """Код возврата: 0 — зелёно, 1 — настоящий провал, 2 — данных не хватило."""
+    if verdict == "pass":
+        return 0
+    if verdict.startswith("провалы"):
+        return 1
+    return 2
 
 
 def render(report: Dict[str, Any]) -> str:
@@ -1027,11 +1431,48 @@ def render(report: Dict[str, Any]) -> str:
     lines.append("")
     lines.append("--- гейты ---")
     for gate in report["gates"]:
-        mark = "OK " if gate["ok"] else "ПРОВАЛ"
+        status = gate_status(gate)
+        if status == GATE_PASS:
+            mark = "ОК"
+        elif status == GATE_FAIL:
+            mark = "ПРОВАЛ"
+        else:
+            mark = "НЕЧЕМ СУДИТЬ"
+        note = gate.get("note") or ""
+        if status == GATE_UNKNOWN and gate.get("reason"):
+            note = "НЕЧЕМ СУДИТЬ: %s; %s" % (gate["reason"], note)
         lines.append(
             "  [%s] %-38s %s (ожидалось %s) — %s"
-            % (mark, gate["title"], gate["value"], gate["expect"], gate["note"])
+            % (mark, gate["title"], gate["value"], gate["expect"], note)
         )
+    lines.append("")
+    lines.append("--- покрытие ---")
+    coverage = report.get("coverage") or {}
+    sources = coverage.get("sources") or {}
+    for source_id in SOURCE_ORDER:
+        source = sources.get(source_id) or {}
+        title = SOURCE_TITLES.get(source_id, source_id)
+        if source.get("usable"):
+            state = "прочитан"
+        elif source.get("read"):
+            state = "прочитан частично"
+        else:
+            state = "пусто"
+        reason = source.get("reason") or ""
+        lines.append("  %-42s %s%s" % (title + ":", state, (" — " + reason) if reason else ""))
+    judged = coverage.get("gates_judged", 0)
+    total = coverage.get("gates_total", 0)
+    pct = coverage.get("judged_pct", 0.0)
+    lines.append(
+        "  судимо гейтов: %d из %d (%.0f%%) — зелёным вердикт быть не может, "
+        "если судимо меньше %d%%" % (judged, total, pct, int(MIN_JUDGED_PCT))
+    )
+    unknown = coverage.get("unknown_gates") or []
+    if unknown:
+        lines.append("  нечем судить: %s" % ", ".join(unknown))
+    failed = coverage.get("failed_gates") or []
+    if failed:
+        lines.append("  настоящий провал: %s" % ", ".join(failed))
     if (report.get("baseline") or {}).get("created"):
         lines.append("")
         lines.append(
@@ -1046,21 +1487,44 @@ def render(report: Dict[str, Any]) -> str:
     budget = report.get("budget")
     if budget:
         lines.extend(budget_lines(budget))
+        worker_logs = ((report.get("coverage") or {}).get("sources") or {}).get("worker_logs") or {}
+        if worker_logs and not worker_logs.get("usable", True):
+            lines.append(
+                "  ⚠ бюджет не измерен: %s — числа бюджета не показательны"
+                % (worker_logs.get("reason") or "журнал воркеров не покрывает ночь")
+            )
     slots = report.get("slots") or []
     if slots:
+        covered = (((report.get("coverage") or {}).get("sources") or {}).get("wave_log") or {}).get(
+            "slots"
+        ) or {}
+
+        def _slot_state(slot: Dict[str, Any]) -> str:
+            name = str(slot.get("name"))
+            if covered and not covered.get(name, True):
+                return "НЕЧЕМ СУДИТЬ"
+            return "ок" if slot.get("ok") else "НЕ ВЫПОЛНЕН"
+
         lines.append(
             "слоты волн: "
-            + ", ".join(
-                "%s %s" % (slot["name"], "ок" if slot.get("ok") else "НЕ ВЫПОЛНЕН")
-                for slot in slots
-            )
+            + ", ".join("%s %s" % (slot["name"], _slot_state(slot)) for slot in slots)
         )
     digest_db = report.get("digest_db") or {}
     if digest_db:
+        publications = digest_db.get("publications")
         lines.append(
-            "сборники сводки по журналу публикаций: регионов=%d, публикаций=%d"
-            % (digest_db.get("regions", 0), digest_db.get("publications", 0))
+            "сборники сводки по журналу публикаций: регионов=%d%s"
+            % (
+                digest_db.get("regions", 0),
+                (
+                    ", публикаций=%d" % publications
+                    if publications is not None
+                    else " (число публикаций неизвестно)"
+                ),
+            )
         )
+        if digest_db.get("source"):
+            lines.append("источник журнала публикаций: %s" % digest_db["source"])
     lines.append(
         "отброшено: волна=%d сводка=%d прочее=%d"
         % (
@@ -1182,6 +1646,29 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     )
     parser.add_argument("--out", default="", help="куда положить JSON-отчёт")
     parser.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "prepare", "active", "verdict", "day"],
+        help=(
+            "режим окна; auto — по часам. Значение в обход часов нужно, чтобы "
+            "пересчитать вердикт за прошлую ночь (восстановление пропущенной)"
+        ),
+    )
+    parser.add_argument(
+        "--digest-regions",
+        type=int,
+        default=-1,
+        help=(
+            "число регионов со сборником сводки — вручную (например, из дампа "
+            "базы, когда живая база недоступна); -1 — считать по базе"
+        ),
+    )
+    parser.add_argument(
+        "--digest-source",
+        default="",
+        help="откуда взят --digest-regions (пишется в отчёт: источник данных)",
+    )
+    parser.add_argument(
         "--slots",
         type=int,
         default=DEFAULT_SLOTS,
@@ -1203,7 +1690,16 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         since = window["start"]
         night = window["night"]
         mode = window["mode"]
+    if args.mode and args.mode != "auto":
+        mode = args.mode
     until = parse_iso_moment(args.until) if args.until else min(now, window["end"])
+    # Ручной счёт сборников — когда живая база недоступна (например, вердикт
+    # за прошлую ночь восстанавливают из дампа). Отчёт обязан сказать, откуда
+    # взято число, поэтому источник передаётся отдельным флагом.
+    digest_override = args.digest_regions if args.digest_regions >= 0 else None
+    # Окно ночи ещё не наступило (вердикт запросили заранее): данных нет и
+    # быть не может — это «нечем судить», а не провал.
+    window_reached = until is None or until <= now
 
     logs_dir = Path(args.logs)
     baseline_path = Path(args.baseline) if args.baseline else logs_dir / "night_cut_baseline.json"
@@ -1238,16 +1734,33 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         report["engine_discovery"] = {}
         report["memory_free_mb"] = memory_free_mb()
         report["slots"] = []
+        coverage = build_coverage(
+            spans=[],
+            expected_logs=WORKER_LOGS,
+            since=since,
+            until=until,
+            slots=[],
+            digest_db=None,
+            digest_source=args.digest_source if digest_override is not None else "",
+            baseline=baseline,
+            redis_stats={},
+            neural_journal_exists=(logs_dir / "neural_usage.jsonl").exists(),
+            window_reached=window_reached,
+        )
         report["gates"] = build_gates(
             report["logs"],
             report["redis"],
             report["paid"],
             expect_waves=args.expect_waves,
             expect_regions=args.expect_regions,
+            digest_regions=digest_override,
+            coverage=coverage,
+            digest_source=args.digest_source,
         )
-        report["verdict"] = "нет данных (логи воркеров не найдены)"
+        report["coverage"] = coverage_summary(coverage, report["gates"])
+        report["verdict"] = decide_verdict(report)
         print(render(report))
-        return 2
+        return verdict_exit_code(report["verdict"])
     # Снимок логов — до разбора: рестарт юнита обнулит их (P257), а доказательства
     # ночи нужны после рестарта.
     snapshot_dir: Optional[Path] = None
@@ -1263,8 +1776,13 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         report["window"]["snapshot"] = str(snapshot_dir)
 
     lines: List[str] = []
+    spans: List[Dict[str, Any]] = []
+    file_lines: Dict[str, List[str]] = {}
     for path in found:
-        lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
+        rows = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        file_lines[path.name] = rows
+        spans.append(log_span(path.name, rows))
+        lines.extend(rows)
     report["logs"] = scan_lines(lines, since=since, until=until)
     # Бюджет считаем по логу **волнового** юнита: только он держит места
     # публикации. Общий воркер обслуживает очередь `celery`, и его задачи в
@@ -1272,7 +1790,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     publishing_logs = [path for path in found if "wave" in path.name] or found
     publishing_lines: List[str] = []
     for path in publishing_logs:
-        publishing_lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
+        publishing_lines.extend(file_lines.get(path.name, []))
     report["budget"] = slot_budget(
         scan_lines(publishing_lines, since=since, until=until),
         since,
@@ -1337,10 +1855,29 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     report["memory_free_mb"] = memory_free_mb()
 
     digest_db: Optional[Dict[str, Any]] = None
-    if not args.no_db:
+    if not args.no_db and digest_override is None:
         digest_db = digest_publications_db(since, until)
     report["digest_db"] = digest_db or {}
+    if digest_override is not None:
+        report["digest_db"] = {
+            "regions": digest_override,
+            "publications": None,
+            "source": args.digest_source,
+        }
 
+    coverage = build_coverage(
+        spans=spans,
+        expected_logs=WORKER_LOGS,
+        since=since,
+        until=until,
+        slots=report["slots"],
+        digest_db=digest_db,
+        digest_source=args.digest_source if digest_override is not None else "",
+        baseline=baseline,
+        redis_stats=redis_stats,
+        neural_journal_exists=(logs_dir / "neural_usage.jsonl").exists(),
+        window_reached=window_reached,
+    )
     report["gates"] = build_gates(
         report["logs"],
         report["redis"],
@@ -1349,46 +1886,14 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         expect_regions=args.expect_regions,
         baseline=baseline if not baseline_created else None,
         slots=report["slots"],
-        digest_regions=(digest_db or {}).get("regions"),
+        digest_regions=(
+            digest_override if digest_override is not None else (digest_db or {}).get("regions")
+        ),
+        coverage=coverage,
+        digest_source=args.digest_source,
     )
-    failed = [gate for gate in report["gates"] if not gate["ok"]]
-    unjudged = [gate for gate in report["gates"] if not gate.get("judged", True)]
-    if mode == "prepare":
-        report["verdict"] = "базовый прогон: ночь %s начнётся в 21:40 — суд после %s" % (
-            night,
-            window["ready_at"].strftime("%H:%M"),
-        )
-    elif mode == "active":
-        report["verdict"] = (
-            "ночь не закончена: последняя волна разводит регионы до %s — суд позже"
-            % window["ready_at"].strftime("%H:%M")
-        )
-    elif report["logs"]["lines_in_window"] == 0:
-        first = report["logs"].get("first_ts")
-        coverage = (
-            "логи с %s — ночь не покрыта (рестарт обнулил их, P257)" % first.strftime("%d.%m %H:%M")
-            if first
-            else "логи воркеров пусты"
-        )
-        report["verdict"] = "нет данных: %s" % coverage
-    elif baseline is None:
-        report["verdict"] = (
-            "базы хвоста нет (прогон в окне 19:40–21:40 не состоялся) — "
-            "гейт по хвосту не судится"
-        )
-    elif unjudged:
-        report["verdict"] = (
-            "база хвоста записана (волн/сводки: %d, всего сообщений: %d) — суд по "
-            "второму прогону, после волн"
-            % (
-                report["baseline"].get("value") or 0,
-                report["baseline"].get("unacked_total") or 0,
-            )
-        )
-    elif failed:
-        report["verdict"] = "провалы: " + ", ".join(gate["id"] for gate in failed)
-    else:
-        report["verdict"] = "pass"
+    report["coverage"] = coverage_summary(coverage, report["gates"])
+    report["verdict"] = decide_verdict(report)
 
     out_path = (
         Path(args.out) if args.out else ((snapshot_dir / "report.json") if snapshot_dir else None)
@@ -1402,13 +1907,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         report["report_path"] = str(out_path)
 
     print(render(report))
-    if report["verdict"] == "pass":
-        return 0
-    if report["verdict"].startswith("нет данных"):
-        return 2
-    if report["verdict"].startswith(("базовый прогон", "ночь не закончена")):
-        return 2
-    return 1
+    return verdict_exit_code(report["verdict"])
 
 
 if __name__ == "__main__":
