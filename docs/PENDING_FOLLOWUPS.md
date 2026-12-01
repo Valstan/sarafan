@@ -122,8 +122,8 @@
 
 ## 🟡 Техдолги
 
+- **P273** [🟡 Тест ротации токенов зависит от живого Redis: падает от порядка кандидатов, а не от кода](pending/P273-test-rotacii-tokena-zavisit-ot-zhivogo-redis.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P272** [🟡 У региона с главной группой группа с известным городом, но без района проходит по имени](pending/P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
-- **P271** [🟡 Путь по локалитетам даёт «свой» в чужом районе: общий ключ сети («Турек»)](pending/P271-lokalitety-obshchiy-klyuch-seti-dayot-svoy-v-chuzhom-rayone.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский — за владельцем](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P265** [🟡 Гард памяти движка на Windows мерял свободную RAM вместо запаса коммита](pending/P265-gard-pamyati-na-windows-meryal-ram-a-ne-zapas-komita.md) · `⏱ 2026-11-29 · snooze 0 · fresh`

@@ -448,6 +448,23 @@ def _mentions_region(text: str, index: Any) -> List[int]:
     return sorted(int(rid) for rid in mentioned)
 
 
+def _locality_claim(text: str, index: Any, own_region_id: int) -> Tuple[bool, str]:
+    """Называет ли текст наш район однозначно (место целиком, без помех).
+
+    Правило живёт в ``LocalityIndex`` (``locality_claim``) — одна копия на
+    проект. Здесь только защита от «индекса нет» и от сбоя разбора: сбой
+    разбора не должен объявлять группу нашей.
+    """
+    if index is None:
+        return False, "индекс локалитетов недоступен"
+    try:
+        claimed, why = index.locality_claim(text, int(own_region_id))
+    except Exception:  # noqa: BLE001 — разбор не должен ронять разбор
+        logger.debug("locality_claim не удался", exc_info=True)
+        return False, "разбор названия не удался"
+    return bool(claimed), str(why)
+
+
 def district_marker_index(
     regions: Dict[int, Any],
     locality_index: Any = None,
@@ -506,21 +523,6 @@ def area_marker_index(regions: Dict[int, Any]) -> Dict[int, List[str]]:
     return out
 
 
-def _phrase_in_words(words: List[str], prefixes: List[str]) -> bool:
-    """Есть ли в словах подряд идущие слова, начинающиеся с этих префиксов.
-
-    Составной маркер («мари турек») требует **все** свои слова подряд:
-    иначе «Русский Турек» сошёл бы за «Мари-Турекский» (P269).
-    """
-    count = len(prefixes)
-    if not count or len(words) < count:
-        return False
-    for start in range(len(words) - count + 1):
-        if all(words[start + i].startswith(prefixes[i]) for i in range(count)):
-            return True
-    return False
-
-
 def mentions_district_marker(
     text: str,
     markers_by_region: Dict[int, List[str]],
@@ -530,22 +532,14 @@ def mentions_district_marker(
     Маркер бывает двух видов: слово («услон») и составной («мари турек»).
     Слово сверяется по началу (5 букв), составной — по всем своим словам
     подряд.
-    """
-    import re
 
-    words = [w for w in re.split(r"[^0-9a-zа-я]+", (text or "").lower().replace("ё", "е")) if w]
-    stems = {w[:5] for w in words if len(w) >= 4}
-    found: List[int] = []
-    for region_id, markers in (markers_by_region or {}).items():
-        for marker in markers:
-            if " " in marker:
-                matched = _phrase_in_words(words, marker.split(" "))
-            else:
-                matched = marker in stems
-            if matched:
-                found.append(int(region_id))
-                break
-    return sorted(found)
+    Счётчик маркеров живёт в ``modules.donor_triage`` — один на проект: тем
+    же считает и путь «район назван в описании» (``recommend_shared``), иначе
+    у двух путей были бы разные меры строгости (P271).
+    """
+    from modules.donor_triage import mentions_district_marker as _impl
+
+    return _impl(text, markers_by_region)
 
 
 def mark_foreign_source(name: str, note: str) -> str:
@@ -715,16 +709,26 @@ def classify_group(
                 evidence="city",
             )
 
-    # --- город неизвестен: сверка по названию группы ------------------------
+    # --- город неизвестен: сверка по НАЗВАНИЮ группы ------------------------
+    # «Свой» объявляется только если название называет наше место целиком и
+    # не называет место другого района (P271): «Турек» — общий ключ с
+    # «Русский Турек» (``ur``) — нашим местом не является.
     mentioned = _mentions_region(group_name, locality_index)
+    name_reason = ""
     if own_region_id in mentioned:
-        return GroupVerdict(
-            verdict=VERDICT_OWN,
-            district=own.raion or own.name,
-            reason="название группы называет наш район; город группы неизвестен",
-            place=place,
-            evidence="name",
-        )
+        claimed, why = _locality_claim(group_name, locality_index, own_region_id)
+        if claimed:
+            return GroupVerdict(
+                verdict=VERDICT_OWN,
+                district=own.raion or own.name,
+                reason="название группы называет наш район (%s); город группы неизвестен" % why,
+                place=place,
+                evidence="name",
+            )
+        # Название называет наше место не целиком или называет чужое место не
+        # хуже: «свой» объявлять нельзя. И «чужой» тоже нельзя — решение за
+        # человеком (группа остаётся в пуле).
+        name_reason = why
     # «Чужой» по названию — только маркер района, и только один.
     # Группа, называющая область целиком («…Кировская область»), — материал на
     # всю область, а не «чужой район»: маркер «Киров» нашёлся бы в названии
@@ -748,18 +752,23 @@ def classify_group(
     desc_mentioned = _mentions_region(group_description, locality_index)
     desc_others = [rid for rid in desc_mentioned if rid != own_region_id]
     if own_region_id in desc_mentioned and not desc_others:
-        return GroupVerdict(
-            verdict=VERDICT_OWN,
-            district=own.raion or own.name,
-            reason="описание группы называет ровно наш район; город группы неизвестен",
-            place=place,
-            evidence="description",
-        )
+        claimed, why = _locality_claim(group_description, locality_index, own_region_id)
+        if claimed:
+            return GroupVerdict(
+                verdict=VERDICT_OWN,
+                district=own.raion or own.name,
+                reason="описание группы называет ровно наш район (%s); город группы неизвестен"
+                % why,
+                place=place,
+                evidence="description",
+            )
+        name_reason = name_reason or why
 
     return GroupVerdict(
         verdict=VERDICT_UNKNOWN,
         district="",
-        reason=(
+        reason=name_reason
+        or (
             "город группы неизвестен, а название не называет ровно один район — "
             "решение за человеком"
         ),
