@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-01T14:27:14.015761+03:00",
+  "generated_at": "2026-12-01T14:52:18.191869+03:00",
   "night": "2026-12-01",
   "mode": "verdict",
   "ready_at": "2026-11-30T23:50:00+03:00",
@@ -17,11 +17,11 @@
     "min_free_mb": 1000
   },
   "logs": {
-    "lines_total": 43,
+    "lines_total": 47,
     "lines_in_window": 0,
     "lines_without_ts": 0,
     "first_ts": "2026-12-01 12:10:19.414000+03:00",
-    "last_ts": "2026-12-01 14:20:12.687000+03:00",
+    "last_ts": "2026-12-01 14:43:54.594000+03:00",
     "p253_diagnostics": 0,
     "p253_samples": [],
     "revoked_by_class": {
@@ -141,7 +141,7 @@
     "reasons": {},
     "engines": {}
   },
-  "memory_free_mb": 3801,
+  "memory_free_mb": 3787,
   "digest_db": {},
   "gates": [
     {

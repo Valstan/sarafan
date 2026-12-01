@@ -1046,6 +1046,45 @@ def test_window_that_has_not_come_yet_is_not_a_failure(tmp_path) -> None:
     assert code == 2
 
 
+def test_journal_that_started_later_cannot_judge_the_night() -> None:
+    """Журнал расхода, начавшийся позже окна ночи, — «нечем судить».
+
+    Журнал переживает рестарт, но не живёт вечно: он начинается с 25.11 23:44.
+    Для ночи 01.11→02.11 «0 платных вызовов» — это не факт, а отсутствие
+    данных: без этой проверки гейт светился бы зелёным на ночи, которой
+    он не касался.
+    """
+    coverage = snc.build_coverage(
+        spans=[],
+        expected_logs=snc.WORKER_LOGS,
+        since=datetime(2026, 11, 1, 21, 40, tzinfo=MSK),
+        until=datetime(2026, 11, 2, 5, 0, tzinfo=MSK),
+        slots=[],
+        digest_db=None,
+        baseline=None,
+        redis_stats={},
+        neural_journal_exists=True,
+        neural_journal_since=datetime(2026, 11, 25, 23, 44, tzinfo=MSK),
+    )
+    journal = coverage["sources"]["neural_journal"]
+    assert journal["usable"] is False
+    assert "позже" in journal["reason"]
+
+
+def test_journal_first_moment_reads_the_earliest_row(tmp_path) -> None:
+    """Начало журнала расхода — по первой его строке."""
+    path = tmp_path / "neural_usage.jsonl"
+    path.write_text(
+        '{"ts": "2026-11-25T23:44:50.671960+00:00", "engine": "minimax"}\n'
+        '{"ts": "2026-11-26T00:00:00+00:00", "engine": "minimax"}\n',
+        encoding="utf-8",
+    )
+    first = snc.journal_first_moment(path)
+    assert first is not None
+    assert first == datetime(2026, 11, 25, 23, 44, 50, 671960, tzinfo=timezone.utc)
+    assert snc.journal_first_moment(tmp_path / "net.jsonl") is None
+
+
 def test_unknown_gate_is_not_silently_green() -> None:
     """Гейт без данных не выглядит пройденным: у него есть явное состояние."""
     gates = snc.build_gates(

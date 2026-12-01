@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-01T14:27:13.762428+03:00",
+  "generated_at": "2026-12-01T14:52:17.554609+03:00",
   "night": "2026-11-30",
   "mode": "verdict",
   "ready_at": "2026-11-30T23:50:00+03:00",
@@ -17,11 +17,11 @@
     "min_free_mb": 1000
   },
   "logs": {
-    "lines_total": 43,
+    "lines_total": 47,
     "lines_in_window": 0,
     "lines_without_ts": 0,
     "first_ts": "2026-12-01 12:10:19.414000+03:00",
-    "last_ts": "2026-12-01 14:20:12.687000+03:00",
+    "last_ts": "2026-12-01 14:43:54.594000+03:00",
     "p253_diagnostics": 0,
     "p253_samples": [],
     "revoked_by_class": {
@@ -120,7 +120,19 @@
       "ok": false
     }
   ],
-  "redis": {},
+  "redis": {
+    "unacked": 0,
+    "unacked_by_task": {},
+    "lenda": 0,
+    "night_publication": 0,
+    "queues": {
+      "celery": 0,
+      "wave": 0,
+      "digest": 0,
+      "probe": 0
+    },
+    "publication": 0
+  },
   "baseline": {
     "path": "D:\\valstan\\REPO\\sarafan\\logs\\night_cut_baseline.json",
     "night": "2026-11-30",
@@ -151,7 +163,7 @@
       "?": 22
     }
   },
-  "memory_free_mb": 3784,
+  "memory_free_mb": 3788,
   "digest_db": {
     "regions": 78,
     "publications": null,
@@ -253,9 +265,9 @@
         "reason": "база не снята (окно 19:40–21:40 пропущено)"
       },
       "redis": {
-        "read": false,
-        "usable": false,
-        "reason": "хвост и очереди недоступны"
+        "read": true,
+        "usable": true,
+        "reason": ""
       },
       "neural_journal": {
         "read": true,

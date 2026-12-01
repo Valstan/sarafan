@@ -1027,6 +1027,40 @@ def span_covers_slot(span: Dict[str, Any], slot: datetime) -> bool:
     return first_ts <= slot <= last_ts
 
 
+def journal_first_moment(path: Path) -> Optional[datetime]:
+    """Момент самой ранней строки журнала расхода (None — журнала нет).
+
+    Журнал переживает рестарт, но **не** живёт вечно: он начинается с какого-то
+    момента. Если ночь была раньше начала журнала, то «0 платных вызовов» —
+    не факт, а отсутствие данных: судить нельзя.
+    """
+    if not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                stamp = record.get("ts")
+                if not stamp:
+                    continue
+                try:
+                    moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=MSK)
+                return moment
+    except OSError:
+        return None
+    return None
+
+
 def build_coverage(
     *,
     spans: List[Dict[str, Any]],
@@ -1039,6 +1073,7 @@ def build_coverage(
     baseline: Optional[Dict[str, Any]] = None,
     redis_stats: Optional[Dict[str, Any]] = None,
     neural_journal_exists: bool = False,
+    neural_journal_since: Optional[datetime] = None,
     window_reached: bool = True,
 ) -> Dict[str, Any]:
     """Покрытие ночи данными: что читалось, что пусто и чем это мешает судить.
@@ -1103,6 +1138,19 @@ def build_coverage(
     redis_stats = redis_stats or {}
     redis_ok = bool(redis_stats) and "error" not in redis_stats
 
+    journal_reason = ""
+    journal_ok = bool(neural_journal_exists)
+    if not journal_ok:
+        journal_reason = "журнала расхода нет на диске"
+    elif neural_journal_since is not None and neural_journal_since > since:
+        # Журнал начался позже окна ночи: «0 платных вызовов» тогда — не факт,
+        # а отсутствие данных. Судить нельзя.
+        journal_ok = False
+        journal_reason = (
+            "журнал расхода начался позже окна ночи (%s)"
+            % neural_journal_since.strftime("%d.%m %H:%M")
+        )
+
     sources = {
         "worker_logs": {
             "read": bool(spans),
@@ -1132,8 +1180,8 @@ def build_coverage(
         },
         "neural_journal": {
             "read": bool(neural_journal_exists),
-            "usable": bool(neural_journal_exists),
-            "reason": "" if neural_journal_exists else "журнала расхода нет на диске",
+            "usable": journal_ok,
+            "reason": journal_reason,
         },
     }
     return {"sources": sources, "window_reached": True}
@@ -1750,6 +1798,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             baseline=baseline,
             redis_stats={},
             neural_journal_exists=(logs_dir / "neural_usage.jsonl").exists(),
+            neural_journal_since=journal_first_moment(logs_dir / "neural_usage.jsonl"),
             window_reached=window_reached,
         )
         report["gates"] = build_gates(
@@ -1881,6 +1930,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         baseline=baseline,
         redis_stats=redis_stats,
         neural_journal_exists=(logs_dir / "neural_usage.jsonl").exists(),
+        neural_journal_since=journal_first_moment(logs_dir / "neural_usage.jsonl"),
         window_reached=window_reached,
     )
     report["gates"] = build_gates(
