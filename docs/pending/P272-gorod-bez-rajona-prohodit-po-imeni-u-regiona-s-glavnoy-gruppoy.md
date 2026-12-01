@@ -188,6 +188,8 @@ if place.known:      # у Казани known = False → мимо
 | `pre-commit run --all-files` | зелёный (black/isort/flake8 + secret scan + гейт раскладки PENDING + гейт системы мозга) |
 | `pytest tests/ -q` (полный, `--basetemp` внутри репозитория — P244) | **5518 passed, 37 skipped** |
 | то же на чистом `origin/main` (`9d3b235`, контрольный прогон) | **5510 passed, 37 skipped** |
+| CI `test (3.12)` (PR #1362) | **зелёный**, 5554 passed, 1 skipped (4m23s) |
+| CI на `main` (`9d3b235`) для сверки | 5546 passed, 1 skipped |
 | `scripts/pending_gate.py`, `scripts/brain_gate.py` | зелёные (exit 0) |
 
 Разница ровно в **8 новых тестов**; ни один прежний тест не изменился.
