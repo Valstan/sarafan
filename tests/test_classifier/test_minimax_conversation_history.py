@@ -72,9 +72,7 @@ def _history_payload(message: str = HISTORY_ERROR) -> str:
 
 
 def _ok_payload() -> str:
-    return json.dumps(
-        {"type": "exec.result", "status": "succeeded", "output": '{"verdicts": []}'}
-    )
+    return json.dumps({"type": "exec.result", "status": "succeeded", "output": '{"verdicts": []}'})
 
 
 def test_history_failure_has_its_own_reason():
@@ -103,9 +101,7 @@ def test_history_failure_is_retried_once_after_state_reset(tmp_path, monkeypatch
 
     monkeypatch.setattr(subprocess, "run", _run)
 
-    ok, _content, _details = mx.run_classification(
-        account, system="S", user="U", task="T"
-    )
+    ok, _content, _details = mx.run_classification(account, system="S", user="U", task="T")
 
     assert ok is True, "после сброса состояния повтор должен удаться"
     assert len(calls) == 2, "повтор ровно один"
@@ -124,9 +120,7 @@ def test_history_failure_is_not_retried_twice(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", _run)
 
-    ok, _content, details = mx.run_classification(
-        _area(tmp_path), system="S", user="U", task="T"
-    )
+    ok, _content, details = mx.run_classification(_area(tmp_path), system="S", user="U", task="T")
 
     assert ok is False
     assert len(calls) == 2, "повтор ровно один — дальше это уже не лечится"
@@ -148,9 +142,7 @@ def test_history_failure_in_stderr_is_also_recognised(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", _run)
 
-    ok, _content, _details = mx.run_classification(
-        _area(tmp_path), system="S", user="U", task="T"
-    )
+    ok, _content, _details = mx.run_classification(_area(tmp_path), system="S", user="U", task="T")
 
     assert ok is True
     assert len(calls) == 2
@@ -187,4 +179,6 @@ def test_slot_ttl_uses_the_call_timeout_of_this_call(monkeypatch):
 
     ttl = capacity.slot_ttl_seconds(attempts=2, call_timeout=600)
 
-    assert ttl >= 2 * (600 + capacity.CALL_ATTEMPT_OVERHEAD_SECONDS) + capacity.SLOT_TTL_MARGIN_SECONDS
+    assert (
+        ttl >= 2 * (600 + capacity.CALL_ATTEMPT_OVERHEAD_SECONDS) + capacity.SLOT_TTL_MARGIN_SECONDS
+    )
