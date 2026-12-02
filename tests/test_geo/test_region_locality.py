@@ -799,8 +799,99 @@ def test_region_with_main_group_keeps_city_verdict():
     assert classify_group(own_place, own=OPARINO, own_region_id=50).verdict == VERDICT_OWN
 
 
+# ---------------------------------------------------------------------------
+# Общий ключ локалитета: «Турек» уезжает в «свой» в чужом районе (P271)
+# ---------------------------------------------------------------------------
+
+#: Сеть порции Марий Эл: «Турек» делит ключ `туре` с «Русский Турек» (``ur``),
+#: а «Мари-Турек» и «Мариец» — наши места, названы целиком.
+P271_REGIONS = {
+    150: SimpleNamespace(code="mari_tureksky", name="МАРИ-ТУРЕКСКИЙ - ИНФО", kind="raion"),
+    5: SimpleNamespace(code="ur", name="УРЖУМ - ИНФО", kind="raion"),
+    148: SimpleNamespace(code="mari_el_obl", name="МАРИЙ ЭЛ - ИНФО", kind="oblast"),
+}
+
+
+def _p271_index():
+    """Индекс сети, где «Турек» — общий ключ (миграция 120 + Уржум).
+
+    Тип региона («район»/«область») передаётся, когда индекс его умеет: на
+    старой ревизии тест должен падать **по сути** (вердикт «свой» вместо
+    «не знаю»), а не из-за сигнатуры.
+    """
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    for rid, region in P271_REGIONS.items():
+        try:
+            index.add_region(rid, region.name, region.kind)
+        except TypeError:
+            index.add_region(rid, region.name)
+    for locality in MARI_TUREKSKY.localities:
+        index.add_locality(150, locality)
+    index.add_locality(5, "Русский Турек")
+    return index
+
+
+def _p271_verdict(group_name: str):
+    """Вердикт группы в пуле mari_tureksky (город группы неизвестен)."""
+    index = _p271_index()
+    return classify_group(
+        VKPlace(),
+        own=MARI_TUREKSKY,
+        own_region_id=150,
+        region_ids_by_code={r.code: rid for rid, r in P271_REGIONS.items()},
+        locality_index=index,
+        group_name=group_name,
+        district_markers=district_marker_index(P271_REGIONS, index),
+    )
+
+
+def test_shared_key_turek_is_not_own():
+    """«Турек» — общий ключ: не «свой», а «не знаю» (P271).
+
+    «Турек» не называет ни одного из двух мест целиком: наше — «Мари-Турек»,
+    чужое — «Русский Турек» (``ur``). Раньше путь по локалитетам отдавал «свой»
+    по одному лишь совпадению ключа `туре`.
+    """
+    verdict = _p271_verdict("Турек")
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert verdict.is_own is False
+
+
+def test_shared_key_russian_turek_is_not_own():
+    """«Русский Турек» в пуле mari_tureksky — тоже «не знаю» (P271)."""
+    verdict = _p271_verdict("Русский Турек")
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert verdict.is_own is False
+
+
+def test_our_own_place_named_wholly_stays_own():
+    """«Мари-Турек» — наше место целиком: вердикт «свой» остаётся."""
+    verdict = _p271_verdict("Мари-Турек")
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_our_own_locality_stays_own():
+    """«Мариец» — наш НП: вердикт «свой» остаётся.
+
+    Ключ `мари` общий с областью «Марий Эл» (``mari_el_obl``), но область —
+    не «чужой район»: место «Мариец» называет только наш район.
+    """
+    verdict = _p271_verdict("Мариец")
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_unknown_locality_stays_unknown():
+    """Локалитет неизвестен — поведение прежнее: «не знаю», функция не сужена."""
+    verdict = _p271_verdict("Какая-то группа без места")
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert verdict.is_unknown is True
+
+
 def test_oblast_same_survives_naming_variants():
-    """Область сверяется по названию, а не по точному равенству строк."""
     from modules.region_locality import oblast_same
 
     assert oblast_same("Республика Марий Эл", "МАРИЙ ЭЛ") is True

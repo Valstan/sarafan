@@ -343,12 +343,17 @@ def test_description_of_a_foreign_district_does_not_decide():
 
 
 def test_locality_in_description_keeps_that_region():
-    """Название молчит, но в описании — наш НП."""
+    """Название молчит, но в описании — наш НП.
+
+    Описание называет **НП**, а не район: счётчик маркеров (P271) ищет в
+    описании район по уникальному маркеру, и «Елабужского района» попал бы
+    туда — это отдельный, более сильный случай (см. тест выше).
+    """
     regs = _regs(_row(id_=1, vk_id=-100, region_id=1), _row(id_=2, vk_id=-100, region_id=2))
     rec = donor_triage.recommend_shared(
         regs,
         group_name="Объявления",
-        group_description="Объявления п. Луговой Елабужского района",
+        group_description="Объявления п. Танайка",
         group_city="",
         region_cities={},
         index=_index(),
@@ -356,6 +361,69 @@ def test_locality_in_description_keeps_that_region():
     assert rec["action"] == "keep_region"
     assert rec["keep_region_ids"] == [1]
     assert rec["confidence"] == "medium"
+
+
+def test_district_in_description_is_counted_by_unique_marker():
+    """Район в описании опознаётся по **уникальному** маркеру (P271).
+
+    Раньше здесь искали по слово-маркерам, и описание с «Чепецкий»
+    (``falenki``) называло бы ``chepetsk``, чей маркер уникален не везде.
+    Теперь маркер у chepetsk — составной («киров чепец»), и описание с
+    «Чепецкий» его не называет.
+    """
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    index.add_region(38, "КИРОВО-ЧЕПЕЦК - ИНФО")
+    index.add_region(39, "ФАЛЁНКИ - ИНФО")
+    index.add_locality(38, "Чепецкий")
+
+    regs = [
+        {
+            "row_id": 1,
+            "region_id": 38,
+            "region_code": "chepetsk",
+            "region_name": "КИРОВО-ЧЕПЕЦК - ИНФО",
+            "posts_count": 0,
+            "publications": 0,
+            "created_at": "",
+            "is_own_main": False,
+        },
+        {
+            "row_id": 2,
+            "region_id": 39,
+            "region_code": "falenki",
+            "region_name": "ФАЛЁНКИ - ИНФО",
+            "posts_count": 0,
+            "publications": 0,
+            "created_at": "",
+            "is_own_main": False,
+        },
+    ]
+
+    # Описание с «Чепецкий» — это falenki, а не chepetsk: маркер chepetsk
+    # составной, и в описании его нет.
+    rec = donor_triage.recommend_shared(
+        regs,
+        group_name="Какая-то группа",
+        group_description="Официальный адрес: Чепецкий, Фалёнки",
+        group_city="",
+        region_cities={},
+        index=index,
+    )
+    assert rec["action"] != "keep_region" or rec["keep_region_ids"] != [38]
+
+    # А вот описание с самим названием района — наш район, и оно единственное.
+    rec2 = donor_triage.recommend_shared(
+        regs,
+        group_name="Какая-то группа",
+        group_description="Официальный адрес: Кирово-Чепецкий район",
+        group_city="",
+        region_cities={},
+        index=index,
+    )
+    assert rec2["action"] == "keep_region"
+    assert rec2["keep_region_ids"] == [38]
 
 
 def test_district_markers_ignore_generic_prefixes():
