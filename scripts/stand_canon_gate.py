@@ -57,9 +57,16 @@ from typing import Iterable, List, NamedTuple, Sequence, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 
 #: Живые памятки, по которым выкатку выполняют прямо сейчас.
+#:
+#: ``start.md`` и ``check.md`` добавлены 03.12: обе памятки вели probe прод-бокса
+#: по SSH-алиасу ``sarafan`` и systemctl, то есть вели в никуда — бокс удалён
+#: 30.11. Стартовая процедура — первое, что читает агент, и «прод не отвечает»
+#: из неё читалось как «прод сломан», а не «прод описан неверно».
 DEFAULT_SCOPE: Tuple[str, ...] = (
     ".claude/commands/reliz.md",
     ".claude/commands/close_session.md",
+    ".claude/commands/start.md",
+    ".claude/commands/check.md",
     "docs/OPERATIONS.md",
     "docs/START_HERE.md",
 )
@@ -138,6 +145,24 @@ REQUIRED: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (
         "docs/START_HERE.md",
         ("5433", "6379", "8000", "infra/windows"),
+    ),
+    (
+        ".claude/commands/start.md",
+        (
+            "127.0.0.1:8000",
+            "Get-ScheduledTask",
+            "local-stand.env",
+            "scripts/local_status.py",
+        ),
+    ),
+    (
+        ".claude/commands/check.md",
+        (
+            "127.0.0.1:8000",
+            "Get-ScheduledTask",
+            "local-stand.env",
+            "scripts/local_status.py",
+        ),
     ),
 )
 

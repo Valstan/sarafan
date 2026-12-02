@@ -56,6 +56,7 @@ HITL-классификация, автосводки, продажа рекла
 | П9 | Молчание — не успех: система обязана сама докладывать о неработающем состоянии | `docs/pending/P175-mertvye-pribory-last-checked-i-nulevye-parsing-stats.md`, `docs/pending/P176-dashbord-storozha-utverzhdaet-polnoe-pokrytie.md` |
 | П10 | Чужие записи не выпиливаются; история не переписывается | `AGENTS.md` §«Правки и история» |
 | П11 | Донор сверяется с районом региона: «не знаю» (город группы неизвестен) ≠ «свой»; публикация из чужого источника видна читателю как чужая | `config/classification_postulates.md` (правило 18), `docs/adr/0011-format-posta-zagolovok-i-istochnik-bez-ssylki.md` (поправка 29.11) |
+| П12 | Потолок служебного файла памяти держит сторож: поднятый потолок без проверки — не потолок; у каждого файла свой хозяин | `AGENTS.md` §«Одна память на экосистему» (мандат brain 30.11, D-265), `scripts/pending_gate.py`, `scripts/memory_ceilings_gate.py` |
 
 ## 3. Карта частей проекта
 

@@ -94,6 +94,18 @@ jobs:
       - name: Lint (pre-commit — black, isort, flake8)
         run: pre-commit run --all-files --show-diff-on-failure
 
+      # Гейт потолков служебных файлов памяти — СВОИМ шагом, а не через
+      # агрегирующий pre-commit (pool #125: гейт, проверяющий те же файлы,
+      # но другое, вытесняет предыдущий в голове читателя — «зелёный один
+      # не говорит ничего про красный соседний»). Отдельный шаг ⇒ его видно
+      # в списке проверок PR своим именем, а не «внутри линта».
+      #
+      # Что он ловит: handoff больше 16 КБ (стикер стал журналом) и журнал
+      # закрытого больше 300 КБ. Потолок живого индекса PENDING держит
+      # другой гейт — scripts/pending_gate.py (у каждого файла свой хозяин).
+      - name: Memory ceilings gate
+        run: python scripts/memory_ceilings_gate.py --verbose
+
       - name: Run unit tests
         run: |
           python -m pytest tests/ -q --cov=modules --cov=tasks --cov=config \

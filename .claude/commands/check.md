@@ -1,5 +1,5 @@
 ---
-description: Health-check одной кнопкой — pytest локально + prod systemd + curl health + Celery последние публикации.
+description: Health-check одной кнопкой — pytest локально + юниты стенда (задачи планировщика) + health веба + сводный замер.
 argument-hint: [--quick — без pytest, --no-prod — только локально]
 allowed-tools: Bash, Glob, Grep, AskUserQuestion
 ---
@@ -29,31 +29,40 @@ ls venv/Scripts/python.exe 2>/dev/null && echo 'venv: ok (windows)' || ls venv/b
 ./venv/bin/python -m pytest tests/ -q 2>&1 | tail -10
 ```
 
-## Шаг 2. Прод-probe (если не `--no-prod`)
+## Шаг 2. Проба боевого контура (если не `--no-prod`)
 
-**Через `AskUserQuestion`** подтвердить SSH-доступ (если пользователь ещё не дал «полный доступ» в этом чате). Опции: «Делай», «Нет», «Полный доступ на сессию».
+⚠️ Боевой контур — **локальная Windows-машина владельца**: юниты это задачи
+планировщика Windows, а не юниты systemd; боевого VPS больше нет (бокс удалён
+30.11). Проба read-only и локальная — **подтверждения не требует** (никакого
+`AskUserQuestion`: спрашивать разрешение на чтение своего же контура — шум).
 
-Параллельно по SSH:
+```powershell
+# Юниты стенда: задачи планировщика (Running = живы)
+Get-ScheduledTask -TaskName 'setka*' | Select-Object TaskName, State
 
-```bash
-ssh -o ConnectTimeout=10 sarafan "systemctl is-active setka setka-celery-worker setka-celery-beat setka-vk-bot" 2>&1
+# Health веба
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/full -UseBasicParsing -TimeoutSec 30).StatusCode
 
-ssh -o ConnectTimeout=10 sarafan "curl -s -o /dev/null -w '/api/health/full: %{http_code} (%{time_total}s)\n' --max-time 15 http://127.0.0.1:8000/api/health/full" 2>&1
+# Очереди, движок, ошибки юнитов — сводный замер
+$env:SETKA_ENV_FILES = "D:\valstan\REPO\sarafan\config\local-stand.env"
+.\venv\Scripts\python.exe scripts\local_status.py
 
-ssh -o ConnectTimeout=10 sarafan "cd ~/SETKA && git log --oneline -3 && git status --short" 2>&1
-
-# Сколько регионов опубликовалось в этот час
-ssh -o ConnectTimeout=10 sarafan "redis-cli --scan --pattern 'setka:digest_last_published:*' | wc -l" 2>&1
+# Живой код в рабочем дереве
+git log --oneline -3
+git status --short
 
 # ВК-бот: heartbeat демона (unix-ts, Redis db 1) и текущее время — разница = возраст, порог 15 мин
-ssh -o ConnectTimeout=10 sarafan "redis-cli -n 1 get setka:vkbot:heartbeat; date +%s" 2>&1
+.\venv\Scripts\python.exe -c "import os,redis,time; r=redis.Redis.from_url(os.environ['REDIS_URL']); hb=r.execute_command('GET','setka:vkbot:heartbeat'); print('heartbeat age s:', int(time.time())-int(hb) if hb else 'нет ключа')"
 
-# ВК-бот: ошибки за последние 200 строк лога демона («нет файла» ≠ «нет ошибок»)
-ssh -o ConnectTimeout=10 sarafan "test -f ~/SETKA/logs/vk-bot.log && tail -200 ~/SETKA/logs/vk-bot.log | grep -iE 'error|critical|exception|traceback' | tail -5 || echo 'vk-bot.log: MISSING'" 2>&1
+# ВК-бот: ошибки в логе демона («нет файла» ≠ «нет ошибок»)
+if (Test-Path logs\vk-bot.log) { Get-Content logs\vk-bot.log -Tail 200 | Select-String -Pattern 'error|critical|exception|traceback' | Select-Object -Last 5 } else { Write-Output 'vk-bot.log: MISSING' }
 
-# Ошибки в worker за последний час
-ssh -o ConnectTimeout=10 sarafan "journalctl -u setka-celery-worker --since '1 hour ago' --no-pager 2>&1 | grep -iE 'error|critical|exception' | tail -5" 2>&1
+# Ошибки в воркере (логи юнита в logs\, журналы systemd тут нет)
+Get-Content logs\setka-wave-worker.err.log -Tail 100 | Select-String -Pattern 'error|critical|exception|traceback' | Select-Object -Last 5
 ```
+
+> ⚠️ Логи юнитов **обнуляются на каждом старте** (P257): «0 ошибок» в свежем логе
+> значит «лог ещё не наполнился», а не «ошибок не было».
 
 ## Шаг 3. Формат отчёта (таблица)
 
@@ -62,15 +71,16 @@ ssh -o ConnectTimeout=10 sarafan "journalctl -u setka-celery-worker --since '1 h
 | локально / git | clean / N ahead / M behind |
 | локально / venv | ✅ есть / ❌ нет |
 | локально / pytest | ✅ N passed / ❌ N failed |
-| прод / setka.service | ✅ active / ❌ inactive |
-| прод / setka-celery-worker | ✅ active / ❌ ... |
-| прод / setka-celery-beat | ✅ active / ❌ ... |
-| прод / setka-vk-bot | ✅ active / ❌ ... |
+| стенд / задача setka | ✅ Running / ❌ не Running |
+| стенд / задача setka-celery-worker | ✅ Running / ❌ ... |
+| стенд / задача setka-celery-worker-wave | ✅ Running / ❌ ... |
+| стенд / задача setka-celery-beat | ✅ Running / ❌ ... |
+| стенд / задача setka-vk-bot | ✅ Running / ❌ ... |
 | vk-bot / heartbeat | N с назад (порог 15 мин) / ключа нет |
-| прод / /api/health/full | ✅ 200 / ❌ ... |
-| прод / git HEAD | <hash> <subject> |
-| Celery / cooldown ключей | N регионов опубликовали в текущем часу |
-| worker / ошибок за час | 0 / N (показать последние) |
+| стенд / /api/health/full | ✅ 200 / ❌ ... |
+| стенд / git HEAD | `<hash> <subject>` |
+| очереди | celery=N, wave=N, digest=N |
+| worker / ошибок в логе | 0 / N (показать последние) |
 | vk-bot / ошибок в логе | 0 / N (показать последние) / лога нет |
 
 В конце — короткое summary: «всё ок» или «проблема в X, посмотри».

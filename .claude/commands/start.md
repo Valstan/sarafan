@@ -103,12 +103,19 @@ ref:
 библиотеке КАРМАНА (промт + готовый план рядом, заголовок `План: `). Проект
 забирает его сам и архивирует выполненное.
 
-```bash
-ssh sarafan "sudo -n bash -c 'set -a; . /etc/setka/setka.env; . /etc/setka/secrets-token.env; set +a; cd /home/valstan/SETKA && ./venv/bin/python scripts/prompts_fetch.py'"
+```powershell
+$env:SETKA_ENV_FILES = "D:\valstan\REPO\sarafan\config\local-stand.env"
+.\venv\Scripts\python.exe scripts\prompts_fetch.py
 ```
 
-- **503** → канал не настроен: сервис не видит токен раздела (грант не принят
-  владельцем). Сказать владельцу — раздел **не читается**, задания мы не видим.
+> ⚠️ **`SETKA_ENV_FILES` обязателен.** Без него процесс не видит env-файл стенда
+> (`config\local-stand.env`) и не найдёт ни токен раздела, ни адрес комнаты.
+> Боевой контур — локальная машина владельца; прежний рецепт через SSH-алиас
+> на удалённый бокс больше не работает (бокс удалён 30.11).
+
+- **«нет токена раздела PROMPTS_TOKEN_SARAFAN» / 503** → канал не настроен: сервис
+  не видит токен раздела (грант не принят владельцем). Сказать владельцу — раздел
+  **не читается**, задания мы не видим (запись — [P286](../../docs/pending/P286-razdel-karmana-sarafan-ne-chitaetsya.md)).
 - Живые промты — свежие сверху; план лежит рядом. **План — задание, а не
   готовое решение:** сверить со своим кодом и уточнить у себя; библиотеку не
   правим.
@@ -178,11 +185,19 @@ gh pr list --state open --limit 20 2>/dev/null | head -20  # опц.
 (read-only, ~2 секунды, едет вместе с probe Шага 4 — при `--no-prod`
 пропустить и напомнить по дате, пометив «без проверки корпуса»):
 
-```bash
-ssh sarafan 'cd ~/SETKA && CLASSIFIER_INGEST_KEY=$(sudo -n grep -m1 "^CLASSIFIER_INGEST_KEY=" /etc/setka/classifier-routine-key.txt | cut -d= -f2- | tr -d "[:space:]") python3 scripts/classifier_routine.py corrections --limit 200 --days <N> --out /tmp/distill_probe'
+```powershell
+$env:SETKA_ENV_FILES = "D:\valstan\REPO\sarafan\config\local-stand.env"
+# Классификатор живёт на этой же машине: дефолт `CLASSIFIER_API_BASE` в
+# scripts/classifier_routine.py указывает на снятый бокс, и без этой строки
+# запрос уходит туда и падает на SSL.
+$env:CLASSIFIER_API_BASE = "http://127.0.0.1:8000"
+# В окружении стенда задан HTTP-прокси — urllib пошёл бы в него и за localhost.
+$env:NO_PROXY = "127.0.0.1,localhost"
+.\venv\Scripts\python.exe scripts\classifier_routine.py corrections --limit 200 --days <N> --out temp\distill_probe
 ```
 
 `<N>` — **дней с последней дистилляции минус один** (обоснование — в [`/distill`](distill.md)).
+В ответе скрипта — `{"count": N, ...}`: это и есть количество сырья.
 
 - `count ≥ 10` (порог осмысленности из `/distill`) → напоминание в отчёт (Шаг 5):
   «⏰ Дистилляция не делалась N дней, накопилось K коррекций — запустить `/distill`?».
@@ -231,18 +246,31 @@ ssh sarafan 'cd ~/SETKA && CLASSIFIER_INGEST_KEY=$(sudo -n grep -m1 "^CLASSIFIER
 
 Если venv нет — отметить в отчёте, **не создавать сам**: команда создания — в [`docs/START_HERE.md`](../../docs/START_HERE.md).
 
-## Шаг 4. Прод-probe (read-only, сам; пропускается при `--no-prod`)
+## Шаг 4. Проба боевого контура (read-only, сам; пропускается при `--no-prod`)
 
-Если `$ARGUMENTS` содержит `--no-prod` — пропустить шаг. Иначе — параллельный
-SSH-probe без вопросов (быстрый, безопасный, read-only; отдельные разрешения не нужны):
+Если `$ARGUMENTS` содержит `--no-prod` — пропустить шаг. Иначе — read-only проба
+**живого контура** без вопросов (быстро, безопасно; отдельные разрешения не нужны).
 
-```bash
-ssh -o ConnectTimeout=10 sarafan "systemctl is-active setka setka-celery-worker setka-celery-beat setka-vk-bot" 2>&1
-ssh -o ConnectTimeout=10 sarafan "curl -s -o /dev/null -w 'health: %{http_code} in %{time_total}s\n' --max-time 10 http://127.0.0.1:8000/api/health/full" 2>&1
-ssh -o ConnectTimeout=10 sarafan "cd ~/SETKA && git log --oneline -3" 2>&1
+⚠️ Боевой контур — **локальная Windows-машина владельца**: юниты это задачи
+планировщика Windows, а не юниты systemd; боевого VPS больше нет (бокс удалён
+30.11), прежний рецепт probe через SSH-алиас упирается в несуществующий сервер.
+
+```powershell
+# Юниты стенда: задачи планировщика (Running = живы)
+Get-ScheduledTask -TaskName 'setka*' | Select-Object TaskName, State
+
+# Health веба
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/full -UseBasicParsing -TimeoutSec 30).StatusCode
+
+# Очереди, движок, ошибки юнитов — сводный замер
+$env:SETKA_ENV_FILES = "D:\valstan\REPO\sarafan\config\local-stand.env"
+.\venv\Scripts\python.exe scripts\local_status.py
+
+# Живой код в рабочем дереве
+git log --oneline -3
 ```
 
-Если что-то не 200 / не active — отметить в отчёте, **но не диагностировать без запроса пользователя**.
+Если что-то не 200 / не Running — отметить в отчёте, **но не диагностировать без запроса пользователя**.
 
 ## Шаг 5. Отчёт пользователю
 
