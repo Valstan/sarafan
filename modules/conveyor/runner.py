@@ -20,6 +20,7 @@ agree-rate набрался (портал оценил разбивку и за�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -364,7 +365,23 @@ async def _process_one(
             # api_key НЕ передаём: у classify свой ключ (DeepSeek), а `key` здесь —
             # ключ доставки на сайт. Это разные секреты разных сторон, и смешать их
             # означало бы отправить ключ сайта в чужой API.
-            verdict_res = classify_mod.classify(post, sections=sections, rules=rules)
+            #
+            # ⚠️ **Классификация — в потоке, а не в корутине.** `classify` внутри
+            # зовёт движок MiniMax, а тот берёт слот вызова **синхронным** Redis.
+            # Звать это из корутины нельзя: сторож P253 отбивает такой вызов
+            # («синхронный Redis из корутины запрещён»), и вся классификация
+            # конвейера уходит в **платный** DeepSeek — ровно то, чего мы чинили.
+            #
+            # Живой замер 02.12 19:23: четыре подряд отказа `runtime` с этим
+            # текстом и пять платных вызовов за 15 минут. До рестарта воркеров
+            # 02.12 этого не было — сторож попал в живые процессы вместе с
+            # PR #1349 («петля под владельцем»), который до этого в бою не стоял.
+            verdict_res = await asyncio.to_thread(
+                classify_mod.classify,
+                post,
+                sections=sections,
+                rules=rules,
+            )
         except Exception as e:  # pragma: no cover — защитный контур
             logger.warning("конвейер %s: классификация упала на %s: %s", site_key, lip, e)
             verdict_res = {"ok": False, "reason": "classify_crashed"}
