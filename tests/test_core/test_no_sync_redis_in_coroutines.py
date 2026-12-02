@@ -134,10 +134,14 @@ def _async_names(tree: ast.Module) -> Set[str]:
 #: MiniMax берёт слот вызова в Redis) или держат поток петли на процессе
 #: CLI. Их нельзя звать из корутины напрямую — только через
 #: ``asyncio.to_thread``.
+#:
+#: Имя — пара ``(модуль, функция)``: для функции того же модуля (пересказ
+#: сводки) тоже — вызов идёт по короткому имени.
 BLOCKING_ENGINE_CALLS: Set[Tuple[str, str]] = {
     ("modules.classifier.headless", "classify_posts"),
     ("modules.classifier.headless", "classify_chunk"),
     ("modules.classifier.headless", "chat"),
+    ("modules.publisher.daily_digest", "summarize"),
     ("modules.publisher.rewriter", "rewrite_posts"),
     ("modules.publisher.rewriter", "rewrite_post"),
     ("modules.publisher.rewriter", "rewrite_batch"),
@@ -253,16 +257,25 @@ class _AsyncCalls(ast.NodeVisitor):
             return [f"{self.own_module}.{root}"]
 
         # R3: известные блокирующие вызовы движка.
+        # ⚠️ Ключ в BLOCKING_ENGINE_CALLS — ПАРА (модуль, функция), и сравнение
+        # идёт по паре. Раньше здесь стояло строковое сравнение
+        # (``"модуль.функция" in BLOCKING_ENGINE_CALLS``) ⇒ оно никогда не
+        # срабатывало, правило R3 было мёртвым: живой отказ 02.12 22:05
+        # (пересказ сводки из корутины, P253) прошёл гейт незамеченным.
         if module_alias and len(parts) >= 2:
-            key = f"{module_alias}.{'.'.join(parts[1:])}"
-            if key in BLOCKING_ENGINE_CALLS:
-                return [key]
+            key = ".".join(parts[1:])
+            if (module_alias, key) in BLOCKING_ENGINE_CALLS:
+                return [f"{module_alias}.{key}"]
         hit = self.aliases.from_imports.get(root)
         if hit and len(parts) == 1:
             module, original = hit
-            key = f"{module}.{original}"
-            if key in BLOCKING_ENGINE_CALLS:
-                return [key]
+            if (module, original) in BLOCKING_ENGINE_CALLS:
+                return [f"{module}.{original}"]
+        # Локальная функция того же модуля (``summarize(...)``) — она тоже
+        # может быть блокирующей: пересказ сводки тянет движок.
+        if len(parts) == 1:
+            if (self.own_module, root) in BLOCKING_ENGINE_CALLS:
+                return [f"{self.own_module}.{root}"]
         return []
 
     def visit_Call(self, node: ast.Call) -> None:
