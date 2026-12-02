@@ -45,6 +45,11 @@ param(
     [switch]$Start,
     # Показать, что будет снято, ничего не меняя.
     [switch]$WhatIfOnly,
+    # Показать список юнитов и их сигнатуры — и ВЫЙТИ, ничего не трогая.
+    # ⚠️ Параметр обязателен: без него вызов `stop-unit.ps1 -List` уходил в
+    # основной путь и ОСТАНАВЛИВАЛ боевые юниты (замечено 02.12: `-List`
+    # снял задачу веба). Список — это список, а не «остановить всё».
+    [switch]$List,
     # Сколько секунд ждать появления процессов после старта.
     [int]$StartTimeoutSec = 60
 )
@@ -69,10 +74,28 @@ $UnitPatterns = [ordered]@{
     "setka-public-tunnel"    = "ssh.*-R\s+127\.0\.0\.1:\d+:127\.0\.0\.1:\d+|start-tunnel\.ps1"
     # Redis локального стенда (брокер celery и общий кеш).
     "setka-redis"            = "redis-server\.exe|RedisService\.exe|start-redis\.ps1"
+    # PostgreSQL боевой базы (portable-сборка, кластер downloads\pgdata, порт 5433).
+    "setka-postgres"         = "postgres\.exe.*pgdata|start-postgres\.ps1"
+}
+
+# Порт, который держит юнит. Нужен, чтобы видеть и S4U-экземпляры: юнит,
+# поднятый с триггером «при старте системы» (S4U), живёт в **сессии 0**, и его
+# командная строка из не-повышенной сессии **не видна** — `Win32_Process`
+# отдаёт пустую строку. По порту держатель находится всегда.
+$UnitPorts = @{
+    "setka"          = 8000
+    "setka-postgres" = 5433
+}
+
+# Файлы, которые надо снеть вместе с юнитом. Оставшийся pid-файл celery-beat
+# не даёт следующему старту подняться: beat видит «Pidfile already exists
+# (pid: N)» и молча уходит, а всё расписание остаётся стоять.
+$UnitStaleFiles = @{
+    "setka-celery-beat" = @("logs\celery-beat.pid")
 }
 
 function Get-UnitProcess {
-    param([string]$Pattern)
+    param([string]$Pattern, [int]$Port = 0)
     # python.exe — юниты приложения; ssh.exe — обратный туннель;
     # redis-server/RedisService — Redis; powershell.exe — СУПЕРВИЗОРЫ юнитов.
     #
@@ -80,13 +103,31 @@ function Get-UnitProcess {
     # выборку: остановка задачи планировщика его НЕ убивает, и он продолжает
     # поднимать новые экземпляры поверх остановленного — ровно тот шторм
     # экземпляров, который дал P255 (11 веб-инстансов за вечер).
-    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='ssh.exe' OR Name='redis-server.exe' OR Name='RedisService.exe' OR Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match $Pattern }
+    $found = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='ssh.exe' OR Name='redis-server.exe' OR Name='RedisService.exe' OR Name='powershell.exe' OR Name='postgres.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match $Pattern })
+
+    # Держатель порта — в дополнение к выборке по командной строке. Так видно
+    # юниты сессии 0 (S4U): их командная строка не читается, а «рестарт» без
+    # этого оставляет старый экземпляр держать порт (см. P276).
+    if ($Port -gt 0) {
+        $holders = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+        foreach ($holder in $holders) {
+            if (-not ($found | Where-Object { $_.ProcessId -eq $holder })) {
+                $found += [PSCustomObject]@{
+                    ProcessId    = $holder
+                    CommandLine  = "(держатель порта $Port — командная строка не видна)"
+                    CreationDate = $null
+                }
+            }
+        }
+    }
+    return $found
 }
 
 function Stop-UnitProcesses {
-    param([string]$Task, [string]$Pattern)
-    $procs = @(Get-UnitProcess -Pattern $Pattern)
+    param([string]$Task, [string]$Pattern, [int]$Port = 0)
+    $procs = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
     if ($procs.Count -eq 0) {
         Write-Host "[$Task] процессов не было — снимать нечего"
         return
@@ -101,7 +142,7 @@ function Stop-UnitProcesses {
         return
     }
     Start-Sleep -Seconds 2
-    $left = @(Get-UnitProcess -Pattern $Pattern)
+    $left = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
     if ($left.Count -gt 0) {
         foreach ($proc in $left) {
             Write-Host ("[{0}] ВНИМАНИЕ: pid={1} выжил после Stop-Process" -f $Task, $proc.ProcessId)
@@ -110,19 +151,23 @@ function Stop-UnitProcesses {
             }
         }
         Start-Sleep -Seconds 2
-        $left = @(Get-UnitProcess -Pattern $Pattern)
+        $left = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
     }
     if ($left.Count -gt 0) {
         Write-Error "[$Task] процессы не сняты: $($left.ProcessId -join ', ')"
+        Write-Host "  Если это юнит, живущий в сессии 0 (S4U: веб, PostgreSQL, Redis, туннель),"
+        Write-Host "  его нельзя снять из не-повышенной сессии — Access denied."
+        Write-Host "  Снимите его из повышенного PowerShell: taskkill /PID <pid> /F"
         exit 1
     }
     Write-Host "[$Task] снято процессов: $($procs.Count)"
 }
 
-if ($TaskName -eq "-List") {
+if ($List) {
     Write-Host "Юниты стенда и их сигнатуры:"
     foreach ($key in $UnitPatterns.Keys) {
-        Write-Host ("  {0,-26} {1}" -f $key, $UnitPatterns[$key])
+        $portInfo = if ($UnitPorts.ContainsKey($key)) { ", порт $($UnitPorts[$key])" } else { "" }
+        Write-Host ("  {0,-26} {1}{2}" -f $key, $UnitPatterns[$key], $portInfo)
     }
     exit 0
 }
@@ -135,6 +180,8 @@ foreach ($unit in $targets) {
         exit 2
     }
     $pattern = $UnitPatterns[$unit]
+    $port = 0
+    if ($UnitPorts.ContainsKey($unit)) { $port = $UnitPorts[$unit] }
     Write-Host "=== $unit ==="
 
     if (Get-ScheduledTask -TaskName $unit -ErrorAction SilentlyContinue) {
@@ -150,7 +197,25 @@ foreach ($unit in $targets) {
         Write-Host "[$unit] задачи планировщика нет — снимаю процессы напрямую"
     }
 
-    Stop-UnitProcesses -Task $unit -Pattern $pattern
+    Stop-UnitProcesses -Task $unit -Pattern $pattern -Port $port
+
+    # Оставшиеся файлы юнита: pid-файл beat'а без процесса — это «Pidfile
+    # already exists» при следующем старте, то есть расписание молча стоит.
+    if ($UnitStaleFiles.ContainsKey($unit) -and -not $WhatIfOnly) {
+        $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+        foreach ($rel in $UnitStaleFiles[$unit]) {
+            $file = Join-Path $repoRoot $rel
+            if (Test-Path $file) {
+                Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+                if (Test-Path $file) {
+                    Write-Host "[$unit] НЕ УДАЛОСЬ снести $rel (нужна повышенная сессия)"
+                }
+                else {
+                    Write-Host "[$unit] снесён $rel"
+                }
+            }
+        }
+    }
 
     if ($Start) {
         if ($WhatIfOnly) {
@@ -162,7 +227,7 @@ foreach ($unit in $targets) {
         $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
         $seen = @()
         while ((Get-Date) -lt $deadline) {
-            $seen = @(Get-UnitProcess -Pattern $pattern)
+            $seen = @(Get-UnitProcess -Pattern $pattern -Port $port)
             if ($seen.Count -gt 0) { break }
             Start-Sleep -Seconds 2
         }
