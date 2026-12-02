@@ -51,6 +51,17 @@ $repoRoot = Get-StandRepoRoot
 # перевод на S4U — отдельное решение владельца (см. PENDING). Юниты без
 # флага работают как раньше: «при входе в систему», в сессии владельца.
 $units = @(
+    # PostgreSQL — боевой кластер на порту 5433 (portable-сборка в
+    # downloads\pgsql, данные в downloads\pgdata). На 5432 на этой машине
+    # стоит ЧУЖОЙ PostgreSQL (служба postgresql-x64-17) — его не трогаем.
+    #
+    # Почему это задача, а не служба Windows: portable-сборка не ставится
+    # установщиком, и до 02.12 база вообще не поднималась после перезагрузки
+    # машины — контур лежал 26 ч 58 мин (P274). Плюс важная деталь: запущенная
+    # из сессии агента база остаётся дочерним процессом этой сессии и умирает
+    # вместе с ней (Windows сносит дерево процессов: 0xC0000142). Под
+    # планировщиком база живёт своей жизнью.
+    @{ Name = "setka-postgres"; Script = "start-postgres.ps1"; Description = "SETKA PostgreSQL (боевая база, порт 5433)"; NoEnv = $true; NoLogin = $true },
     @{ Name = "setka"; Script = "start-web.ps1"; Description = "SETKA FastAPI (веб-интерфейс)"; NoLogin = $true },
     @{ Name = "setka-celery-worker"; Script = "start-worker.ps1"; Description = "SETKA Celery Worker (очередь celery)" },
     @{ Name = "setka-celery-worker-wave"; Script = "start-wave-worker.ps1"; Description = "SETKA Celery Worker (очереди wave,digest)" },
