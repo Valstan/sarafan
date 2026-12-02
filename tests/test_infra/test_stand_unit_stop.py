@@ -187,9 +187,10 @@ def test_wave_worker_has_several_publication_slots() -> None:
     занимал ~4 часа (замер 02.12: очередь волн доходила до 172).
     """
     text = START_WAVE_WORKER.read_text(encoding="utf-8")
-    assert (
-        "[int]$Concurrency = 4" in text
-    ), "у волнового воркера меньше четырёх слотов — разбор очереди волн растянется на часы (P233, P234)"
+    assert "[int]$Concurrency = 4" in text, (
+        "у волнового воркера меньше четырёх слотов — разбор очереди волн "
+        "растянется на часы (P233, P234)"
+    )
     assert (
         '"--concurrency=$Concurrency"' in text
     ), "параметр concurrency не проброшен в командную строку воркера"
