@@ -466,7 +466,7 @@ def budget_lines(budget: Dict[str, Any]) -> List[str]:
 def digest_publications_db(
     since: Optional[datetime],
     until: Optional[datetime],
-) -> Optional[Dict[str, Any]]:
+) -> Tuple[Optional[Dict[str, Any]], str]:
     """Сколько регионов получили сборник сводки — по журналу публикаций.
 
     Логи воркеров обнуляются на рестарте юнита (P257), а журнал публикаций —
@@ -474,13 +474,28 @@ def digest_publications_db(
     превращать зелёную ночь в красную только потому, что лог потерялся.
 
     ``published_at`` в базе — UTC без зоны; окно приводим туда же.
+
+    **Возвращает пару (данные, причина отказа).** Молчаливый ``None`` здесь стоил
+    ночи: гейт сборников уходил в «нечем судить» с текстом «живая база
+    недоступна — журнал публикаций не прочитан», и **причины не знал никто**
+    (вердикт 02.12→03.12). Причина отказа — это факт о ночи, а не деталь реализации.
+
+    **Петля — общая, не своя.** Запрос идёт через ``run_coro``
+    ([utils/celery_asyncio](../../utils/celery_asyncio.py)): пул asyncpg привязан
+    к петле процесса, и ``asyncio.run`` поднимал **вторую** петлю — в воркере это
+    давало отказ вида «Future attached to a different loop», который глотался и
+    выглядел как «база недоступна». Ровно тот класс, который прибор ловит в
+    других местах, — на этот раз в нём самом.
     """
     try:
         from sqlalchemy import text
 
         from database.connection import get_db_session_context
-    except Exception:  # noqa: BLE001 — без базы отчёт не хуже, просто беднее
-        return None
+    except Exception as exc:  # noqa: BLE001 — без базы отчёт не хуже, просто беднее
+        return None, "не удалось импортировать доступ к базе: %s: %s" % (
+            type(exc).__name__,
+            exc,
+        )
 
     def _utc(value: Optional[datetime]) -> Optional[datetime]:
         if value is None:
@@ -506,9 +521,14 @@ def digest_publications_db(
         return {"regions": int(row[0] or 0), "publications": int(row[1] or 0)}
 
     try:
-        return asyncio.run(_query())
-    except Exception:  # noqa: BLE001 — база недоступна, суд продолжим по логам
-        return None
+        from utils.celery_asyncio import run_coro
+    except Exception:  # noqa: BLE001 — прибор вне репозитория: своя петля
+        run_coro = asyncio.run  # type: ignore[assignment]
+
+    try:
+        return run_coro(_query()), ""
+    except Exception as exc:  # noqa: BLE001 — база недоступна, суд продолжим по логам
+        return None, "%s: %s" % (type(exc).__name__, exc)
 
 
 def wave_slot_status(
@@ -1070,6 +1090,7 @@ def build_coverage(
     slots: List[Dict[str, Any]],
     digest_db: Optional[Dict[str, Any]],
     digest_source: str = "",
+    digest_db_reason: str = "",
     baseline: Optional[Dict[str, Any]] = None,
     redis_stats: Optional[Dict[str, Any]] = None,
     neural_journal_exists: bool = False,
@@ -1131,9 +1152,15 @@ def build_coverage(
     elif logs_usable:
         # Базы нет, но журнал воркеров жив: сборники считаются по нему — это
         # запасной источник, и покрытие должно говорить об этом прямо.
-        digest_reason = "живая база недоступна — сборники посчитаны по журналу воркеров"
+        # Причина отказа (если названа) идёт следом: «нечем судить» без причины
+        # читается как «ночь неполная», а не как «прибор не смог прочитать».
+        digest_reason = "живая база недоступна%s — сборники посчитаны по журналу воркеров" % (
+            (" (%s)" % digest_db_reason) if digest_db_reason else "",
+        )
     else:
-        digest_reason = "живая база недоступна — журнал публикаций не прочитан"
+        digest_reason = "живая база недоступна%s — журнал публикаций не прочитан" % (
+            (" (%s)" % digest_db_reason) if digest_db_reason else "",
+        )
 
     redis_stats = redis_stats or {}
     redis_ok = bool(redis_stats) and "error" not in redis_stats
@@ -1909,9 +1936,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     report["memory_free_mb"] = memory_free_mb()
 
     digest_db: Optional[Dict[str, Any]] = None
+    digest_db_reason = ""
     if not args.no_db and digest_override is None:
-        digest_db = digest_publications_db(since, until)
+        digest_db, digest_db_reason = digest_publications_db(since, until)
     report["digest_db"] = digest_db or {}
+    if digest_db_reason:
+        report["digest_db_reason"] = digest_db_reason
     if digest_override is not None:
         report["digest_db"] = {
             "regions": digest_override,
@@ -1927,6 +1957,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         slots=report["slots"],
         digest_db=digest_db,
         digest_source=args.digest_source if digest_override is not None else "",
+        digest_db_reason=digest_db_reason,
         baseline=baseline,
         redis_stats=redis_stats,
         neural_journal_exists=(logs_dir / "neural_usage.jsonl").exists(),
