@@ -59,6 +59,7 @@
 ## 🔴 Блокеры
 
 
+- **P273** [🔴 Слот вечерней волны считается по «succeeded» за 10 минут — гейт красный на ночи, где волны отработали](pending/P273-slot-volny-schitaetsya-po-uspehu-za-10-minut.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P276** [🔴 Рестарт юнита не работает: веб остался старым (сессия 0), beat не поднимался (протухший pid-файл)](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P274** [🔴 База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P242** [🔴 Штатный ежедневный бэкап боевой базы падал и оставлял пустые файлы](pending/P242-ezhednevnyj-bekap-boevoj-bazy-sloman.md) · `⏱ 2026-11-26 · snooze 0 · parked`

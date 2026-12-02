@@ -1,0 +1,288 @@
+{
+  "generated_at": "2026-12-01T14:51:46.542617+03:00",
+  "night": "2026-11-01",
+  "mode": "verdict",
+  "ready_at": "2026-11-30T23:50:00+03:00",
+  "window": {
+    "since": "2026-11-01T21:40:00+03:00",
+    "until": "2026-11-02T05:00:00+03:00",
+    "logs": [
+      "D:\\valstan\\REPO\\sarafan\\logs\\setka-worker.err.log",
+      "D:\\valstan\\REPO\\sarafan\\logs\\setka-wave-worker.err.log"
+    ]
+  },
+  "thresholds": {
+    "expect_waves": 3,
+    "expect_regions": 84,
+    "min_free_mb": 1000
+  },
+  "logs": {
+    "lines_total": 47,
+    "lines_in_window": 0,
+    "lines_without_ts": 0,
+    "first_ts": "2026-12-01 12:10:19.414000+03:00",
+    "last_ts": "2026-12-01 14:43:54.594000+03:00",
+    "p253_diagnostics": 0,
+    "p253_samples": [],
+    "revoked_by_class": {
+      "wave": 0,
+      "digest": 0,
+      "other": 0
+    },
+    "revoked_other_tasks": {},
+    "revoked_samples": [],
+    "succeeded_by_task": {},
+    "succeeded_moments": [],
+    "waves_succeeded": 0,
+    "digest_published": 0,
+    "digest_regions_seen": 0,
+    "digest_fanout_regions": null,
+    "duration_by_class": {
+      "wave": {
+        "n": 0,
+        "sec": 0.0,
+        "max": 0.0
+      },
+      "digest": {
+        "n": 0,
+        "sec": 0.0,
+        "max": 0.0
+      },
+      "other": {
+        "n": 0,
+        "sec": 0.0,
+        "max": 0.0
+      }
+    },
+    "last_success_ts": null,
+    "last_publication_ts": null
+  },
+  "budget": {
+    "slots": 2,
+    "measured_sec": 26400.0,
+    "night_sec": 26400.0,
+    "window_sec": 26400.0,
+    "capacity_sec": 52800.0,
+    "demand_sec": 0.0,
+    "load_pct": 0.0,
+    "needed_slots": 0,
+    "idle_tail_sec": 0.0,
+    "classes": {
+      "digest": {
+        "succeeded": 0,
+        "sec": 0.0,
+        "max_sec": 0.0,
+        "avg_sec": 0.0,
+        "lost": 0,
+        "lost_sec": 0.0,
+        "share_pct": 0.0
+      },
+      "wave": {
+        "succeeded": 0,
+        "sec": 0.0,
+        "max_sec": 0.0,
+        "avg_sec": 0.0,
+        "lost": 0,
+        "lost_sec": 0.0,
+        "share_pct": 0.0
+      },
+      "other": {
+        "succeeded": 0,
+        "sec": 0.0,
+        "max_sec": 0.0,
+        "avg_sec": 0.0,
+        "lost": 0,
+        "lost_sec": 0.0,
+        "share_pct": 0.0
+      }
+    },
+    "source": [
+      "setka-wave-worker.err.log"
+    ]
+  },
+  "slots": [
+    {
+      "name": "копир 22:00",
+      "task": "parse_and_publish_theme",
+      "slot": "2026-11-01T22:00:00+03:00",
+      "ok": false
+    },
+    {
+      "name": "admin 22:20",
+      "task": "run_all_regions_theme",
+      "slot": "2026-11-01T22:20:00+03:00",
+      "ok": false
+    },
+    {
+      "name": "sport 22:50",
+      "task": "run_all_regions_theme",
+      "slot": "2026-11-01T22:50:00+03:00",
+      "ok": false
+    }
+  ],
+  "redis": {
+    "unacked": 0,
+    "unacked_by_task": {},
+    "lenda": 0,
+    "night_publication": 0,
+    "queues": {
+      "celery": 0,
+      "wave": 0,
+      "digest": 0,
+      "probe": 0
+    },
+    "publication": 0
+  },
+  "baseline": {
+    "path": "D:\\valstan\\REPO\\sarafan\\logs\\night_cut_baseline.json",
+    "night": "2026-11-01",
+    "created": false,
+    "value": null,
+    "unacked_total": null,
+    "ts": null
+  },
+  "paid": {
+    "by_engine": {},
+    "deepseek_by_label": {},
+    "paid_total": 0,
+    "failures": {}
+  },
+  "engine_discovery": {
+    "ok": 0,
+    "failed": 0,
+    "reasons": {},
+    "engines": {}
+  },
+  "memory_free_mb": 4071,
+  "digest_db": {
+    "regions": 71,
+    "publications": null,
+    "source": "дамп боевой базы sarafan_backup_20261201_030003.dump (журнал публикаций, окно 21:40-05:00 МСК)"
+  },
+  "gates": [
+    {
+      "id": "p253",
+      "title": "диагностика общего event-loop",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": false,
+      "status": "unknown",
+      "reason": "журнал не покрывает ночь (обнулён на рестарте, P257): setka-worker.err.log, setka-wave-worker.err.log",
+      "note": "коллизии P253 в логах воркеров"
+    },
+    {
+      "id": "revoked_publication",
+      "title": "отброшены волны или сводка",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": false,
+      "status": "unknown",
+      "reason": "журнал не покрывает ночь (обнулён на рестарте, P257): setka-worker.err.log, setka-wave-worker.err.log",
+      "note": "потеря публикации; отбрасывание копий периодики (ad_reposts, broadcasts) считается отдельно и гейтом не является"
+    },
+    {
+      "id": "waves",
+      "title": "вечерние волны выполнены",
+      "value": 0,
+      "expect": 3,
+      "ok": false,
+      "judged": false,
+      "status": "unknown",
+      "reason": "журнал волнового юнита не покрывает ночь (обнулён на рестарте, P257)",
+      "note": "слоты по расписанию: копир 22:00 — НЕЧЕМ СУДИТЬ, admin 22:20 — НЕЧЕМ СУДИТЬ, sport 22:50 — НЕЧЕМ СУДИТЬ"
+    },
+    {
+      "id": "digest",
+      "title": "сборники сводки опубликованы",
+      "value": 71,
+      "expect": 84,
+      "ok": false,
+      "judged": true,
+      "status": "fail",
+      "reason": "",
+      "note": "регионов со сборником по журналу публикаций (в логе — 0); журнал переживает обнуление логов; источник: дамп боевой базы sarafan_backup_20261201_030003.dump (журнал публикаций, окно 21:40-05:00 МСК)"
+    },
+    {
+      "id": "unacked",
+      "title": "в хвосте нет волн/сводки",
+      "value": 0,
+      "expect": 0,
+      "ok": false,
+      "judged": false,
+      "status": "unknown",
+      "reason": "база не снята (окно 19:40–21:40 пропущено)",
+      "note": "база не записана в этом окне: запустите скрипт ДО волн, чтобы он записал базу, и судите по второму прогону"
+    },
+    {
+      "id": "paid",
+      "title": "платных вызовов DeepSeek",
+      "value": 0,
+      "expect": 0,
+      "ok": true,
+      "judged": false,
+      "status": "unknown",
+      "reason": "журнал расхода начался позже окна ночи (25.11 23:44)",
+      "note": "окно ночи; движок должен отвечать сам"
+    }
+  ],
+  "coverage": {
+    "sources": {
+      "worker_logs": {
+        "read": true,
+        "usable": false,
+        "reason": "журнал не покрывает ночь (обнулён на рестарте, P257): setka-worker.err.log, setka-wave-worker.err.log"
+      },
+      "wave_log": {
+        "read": true,
+        "usable": false,
+        "reason": "журнал волнового юнита не покрывает ночь (обнулён на рестарте, P257)",
+        "slots": {
+          "копир 22:00": false,
+          "admin 22:20": false,
+          "sport 22:50": false
+        }
+      },
+      "publications_db": {
+        "read": true,
+        "usable": true,
+        "reason": "прочитано вне живой базы: дамп боевой базы sarafan_backup_20261201_030003.dump (журнал публикаций, окно 21:40-05:00 МСК)"
+      },
+      "baseline": {
+        "read": false,
+        "usable": false,
+        "reason": "база не снята (окно 19:40–21:40 пропущено)"
+      },
+      "redis": {
+        "read": true,
+        "usable": true,
+        "reason": ""
+      },
+      "neural_journal": {
+        "read": true,
+        "usable": false,
+        "reason": "журнал расхода начался позже окна ночи (25.11 23:44)"
+      }
+    },
+    "window_reached": true,
+    "gates_total": 6,
+    "gates_judged": 1,
+    "gates_unknown": 5,
+    "gates_failed": 1,
+    "judged_pct": 16.7,
+    "unknown_gates": [
+      "p253",
+      "revoked_publication",
+      "waves",
+      "unacked",
+      "paid"
+    ],
+    "failed_gates": [
+      "digest"
+    ],
+    "min_judged_pct": 50.0,
+    "complete": false
+  },
+  "verdict": "провалы: digest (нечем судить: p253, revoked_publication, waves, unacked, paid)"
+}
