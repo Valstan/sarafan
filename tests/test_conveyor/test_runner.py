@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from modules.conveyor import runner, source
@@ -75,6 +77,40 @@ async def test_happy_path_marks_delivered(db_session, wired, monkeypatch):
     row = await _journal(db_session, "1_10")
     assert row.status == "delivered" and row.remote_id == "r1" and row.http_status == 201
     assert row.verdict["title"] == "Заголовок"
+
+
+@pytest.mark.asyncio
+async def test_classify_runs_outside_event_loop(db_session, wired, monkeypatch):
+    """Классификация обязана идти **в потоке**, а не из корутины.
+
+    Движок MiniMax берёт слот вызова **синхронным** Redis, а звать его из
+    корутины нельзя: сторож P253 отбивает такой вызов («синхронный Redis из
+    корутины запрещён»), и вся классификация конвейера уходит в **платный**
+    DeepSeek. Живой замер 02.12 19:23 — четыре отказа ``runtime`` подряд с
+    этим текстом и пять платных вызовов за 15 минут; до рестарта воркеров
+    02.12 этого не было (сторож стоял в бою лишь с этого рестарта, вместе с
+    PR #1349).
+
+    Проверка — не «сработал ли сторож», а **где** шёл вызов: в потоке петли
+    `asyncio.get_running_loop()` не поднимается, в потоке-воркере — падает.
+    """
+    seen = {}
+
+    def fake_classify(post, *, sections, rules="", api_key=None):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            seen["in_event_loop"] = False
+        else:
+            seen["in_event_loop"] = True
+        return _accept()
+
+    monkeypatch.setattr(runner.classify_mod, "classify", fake_classify)
+    monkeypatch.setenv("VMALMYZHE_INGEST_KEY", "k")
+    await seed_pair(db_session, lip="1_10", text=LONG_TEXT)
+    stats = await runner.run_site(db_session, SITE, sleep=None)
+    assert stats["delivered"] == 1
+    assert seen.get("in_event_loop") is False
 
 
 @pytest.mark.asyncio

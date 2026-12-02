@@ -204,7 +204,11 @@ async def run(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     for item in payload:
         item.pop("_prod_verdict", None)
         item.pop("_prod_model", None)
-    result = classify_posts(payload, postulates=postulates)
+    # ⚠️ **В потоке, а не в корутине.** `classify_posts` зовёт движок MiniMax, а тот
+    # берёт слот вызова синхронным Redis — из корутины сторож P253 отбивает такой
+    # вызов («синхронный Redis из корутины запрещён»), и сверка падает на первом же
+    # посте. В бою движок так и зовут: `await asyncio.to_thread(...)`.
+    result = await asyncio.to_thread(classify_posts, payload, postulates=postulates)
 
     local_by_lip = index_verdicts(result.get("verdicts") or [])
 
