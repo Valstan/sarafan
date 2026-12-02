@@ -59,6 +59,8 @@
 ## 🔴 Блокеры
 
 
+- **P276** [🔴 Рестарт юнита не работает: веб остался старым (сессия 0), beat не поднимался (протухший pid-файл)](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
+- **P274** [🔴 База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P242** [🔴 Штатный ежедневный бэкап боевой базы падал и оставлял пустые файлы](pending/P242-ezhednevnyj-bekap-boevoj-bazy-sloman.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P164** [🔴 OOM вернулся: убит воркер, трижды minimax-code](pending/P164-celery-vorker-ubivaetsya-oom-primerno-raz-v.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P163** [🔴 Swap завести НЕЛЬЗЯ изнутри — это контейнер OpenVZ (проверено опытом 2026-09-14)](pending/P163-swap-zavesti-nelzya-iznutri-eto-konteyner-openvz.md) · `⏱ 2026-11-26 · snooze 0 · parked`
@@ -70,7 +72,6 @@
 
 ## ⏳ В процессе
 
-- **P268** [⏳ Фикс PR #1349 не встал в живых воркерах — подняты на коде до 17:39](pending/P268-pr1349-ne-vstal-v-zhivykh-protsessakh.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P230** [🟡 MAX-канал рекламных заявок: карточка с фото и кнопкой ответа + нейросетевой судья](pending/P230-max-kanal-reklamnyh-zayavok.md) · `⏱ 2026-11-20 · snooze 0 · fresh`
 - **P225** [⏳ Пилот единого профиля жителя (#386): слой условий услуг + ассистент](pending/P225-pilot-386-usloviya-uslug-i-assistent.md) · `⏱ 2026-11-11 · snooze 0 · fresh`
@@ -123,6 +124,7 @@
 ## 🟡 Техдолги
 
 - **P277** [🔴 Ёмкость движка MiniMax: слот был один, а воркер волн работает в два потока — отказы уходили в платный DeepSeek](pending/P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
+- **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P272** [🟡 У региона с главной группой группа с известным городом, но без района проходит по имени](pending/P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P271** [🟡 Путь по локалитетам даёт «свой» в чужом районе: общий ключ сети («Турек»)](pending/P271-lokalitety-obshchiy-klyuch-seti-dayot-svoy-v-chuzhom-rayone.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
