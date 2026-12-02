@@ -934,3 +934,239 @@ def test_declared_oblast_taken_from_region_hierarchy():
     assert _declared_oblast(regions, regions[148]) == "МАРИЙ ЭЛ"
     # Родителя нет → область неизвестна, и правило молчит.
     assert _declared_oblast(regions, regions[15]) == ""
+
+
+# ---------------------------------------------------------------------------
+# П272: город без района, но с известной областью (промт КАРМАНА #417)
+# ---------------------------------------------------------------------------
+
+#: Регион с главной группой: «наш район» известен, и наша область известна.
+#: Ровно случай P272 — у региона с главной группой сверка по области тоже
+#: должна работать, а не только у региона без главной группы (починка P270).
+KUKMOR = region_district(
+    "kukmor",
+    "КУКМОР - ИНФО",
+    raion="Кукморский район",
+    oblast="Республика Татарстан",
+    localities=["Кукмор"],
+)
+
+#: Соседи по сети — нужны, чтобы «наш район назван ровно один» отличалось от
+#: «назван наш и чужой» (многорайонная группа, P236).
+P272_REGIONS = {
+    60: SimpleNamespace(code="kukmor", name="КУКМОР - ИНФО", kind="raion"),
+    5: SimpleNamespace(code="ur", name="УРЖУМ - ИНФО", kind="raion"),
+    21: SimpleNamespace(code="kirov_obl", name="КИРОВСКАЯ ОБЛАСТЬ - ИНФО", kind="oblast"),
+}
+P272_IDS_BY_CODE = {r.code: rid for rid, r in P272_REGIONS.items()}
+
+
+def _p272_index():
+    """Индекс локалитетов: наш район известен, и есть чужой сосед."""
+    from modules.donor_triage import LocalityIndex
+
+    index = LocalityIndex()
+    index.add_region(60, "КУКМОР - ИНФО")
+    index.add_region(5, "УРЖУМ - ИНФО")
+    index.add_locality(60, "Кукмор")
+    return index
+
+
+def test_city_without_raion_from_foreign_oblast_is_not_own():
+    """Город без района, но из чужой области ⇒ не «свой» (P272).
+
+    Ровно случай из записи P272: «ПОЗИТИВНЫЕ ПОЛЯНЫ Вятские Поляны Кукмор» в
+    пуле ``kukmor». Город — Вятские Поляны (Кировская область), а наш район —
+    Кукморский район (Республика Татарстан). Раньше блок сверки пропускался
+    целиком (``VKPlace.known`` = «resolved and raion», а района у Вятских Полян
+    нет), и вердикт решал **название** группы: «свой».
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Вятские Поляны",
+        raion="",
+        oblast="Кировская область",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="ПОЗИТИВНЫЕ ПОЛЯНЫ Вятские Поляны Кукмор",
+        district_markers=district_marker_index(P272_REGIONS, _p272_index()),
+    )
+    assert verdict.verdict == VERDICT_FOREIGN
+    assert verdict.evidence == "city"
+    assert "Кировская область" in verdict.district
+
+
+def test_oblast_check_works_for_region_with_main_group():
+    """Сверка по области работает и у региона с главной группой (P272).
+
+    «Наш район» у ``kukmor`` известен (Кукморский район) — значит, старая
+    ветка P270 («нашего района нет») сюда не доходила вовсе. Теперь доходит.
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Казань",
+        raion="",
+        oblast="Республика Татарстан",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Чужое название",
+    )
+    # Город в нашей области ⇒ сверка молчит, дальше решает имя.
+    assert verdict.verdict == VERDICT_UNKNOWN
+
+
+def test_city_in_our_oblast_stays_as_before():
+    """Город в нашей области ⇒ как раньше: вердикт по названию.
+
+    Сверка по области — не отказ: область совпала, значит, дальше решает
+    название группы (функция не сужена).
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Казань",
+        raion="",
+        oblast="Республика Татарстан",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Кукмор",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_city_with_our_raion_stays_own():
+    """Город с нашим районом ⇒ «свой», как раньше (порядок правил прежний).
+
+    Сверка по области — шаг ПОСЛЕ сверки по району: наш район совпал ⇒ «свой».
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Кукмор",
+        raion="Кукморский район",
+        oblast="Республика Татарстан",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Кукмор - Инфо",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "city"
+
+
+def test_unknown_city_stays_as_before_for_region_with_main_group():
+    """Город неизвестен ⇒ как раньше: «свой» по названию (функция не сужена)."""
+    verdict = classify_group(
+        VKPlace(),
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Кукмор",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_city_without_oblast_stays_as_before():
+    """Область города неизвестна (Москва без ``region``) ⇒ правило молчит.
+
+    «Не знаю» остаётся «не знаю»: город без области не доказывает чужесть.
+    """
+    place = VKPlace(
+        city_id=198268419,
+        title="Москва",
+        raion="",
+        oblast="",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Кукмор",
+    )
+    assert verdict.verdict == VERDICT_OWN
+    assert verdict.evidence == "name"
+
+
+def test_multi_district_group_with_foreign_city_is_not_foreign():
+    """Многорайонная группа ⇒ «не знаю», а не «чужая» (P236 не снят).
+
+    Название называет и наш район, и чужой; вердикт по одному городу ничего
+    о такой группе не значит — решение за человеком.
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Казань",
+        raion="",
+        oblast="Республика Башкортостан",
+        resolved=True,
+    )
+    verdict = classify_group(
+        place,
+        own=KUKMOR,
+        own_region_id=60,
+        region_ids_by_code=P272_IDS_BY_CODE,
+        locality_index=_p272_index(),
+        group_name="Все свои. Кукмор + Уржум",
+        district_markers=district_marker_index(P272_REGIONS, _p272_index()),
+    )
+    assert verdict.verdict == VERDICT_UNKNOWN
+    assert "многорайонная" in verdict.reason
+
+
+def test_place_known_and_known_are_different():
+    """«Место известно» и «район известно» — разные вещи (P272).
+
+    У города-областного центра район в VK не привязан: ``known`` ложно, хотя
+    место (и область) известно. Если бы это свойство означало и «место
+    известно», блок сверки пропускался бы целиком — и дыра была бы на месте.
+    """
+    place = VKPlace(
+        city_id=165754220,
+        title="Казань",
+        raion="",
+        oblast="Республика Татарстан",
+        resolved=True,
+    )
+    assert place.known is False
+    assert place.place_known is True
+
+    with_raion = VKPlace(
+        city_id=165754220,
+        title="Кукмор",
+        raion="Кукморский район",
+        oblast="Республика Татарстан",
+        resolved=True,
+    )
+    assert with_raion.known is True
+    assert with_raion.place_known is True
+
+    unknown = VKPlace()
+    assert unknown.known is False
+    assert unknown.place_known is False
