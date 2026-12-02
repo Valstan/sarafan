@@ -88,6 +88,19 @@ repos:
         files: ^(AGENTS\.md|docs/(PROJECT_LENS|EXPERTS|INTAKE)\.md|scripts/brain_gate\.py)$
         stages: [pre-commit]
 
+      # Гейт потолков служебных файлов памяти (мандат brain 30.11, D-265).
+      # Потолок, который никто не проверяет, — не потолок, а пожелание: файл
+      # растёт, пока кто-то не посмотрит. У каждого файла свой хозяин: потолок
+      # живого индекса PENDING держит pending_gate.py, handoff (стикер 16 КБ)
+      # и журнал закрытого (300 КБ) — memory_ceilings_gate.py.
+      - id: memory-ceilings
+        name: memory ceilings (handoff, closed log)
+        entry: python scripts/memory_ceilings_gate.py
+        language: system
+        pass_filenames: false
+        files: ^docs/(SESSION_HANDOFF\.md|pending/CLOSED\.md)$
+        stages: [pre-commit]
+
       # Гейт живого контура: памятки выкатки не должны описывать удалённый VPS.
       # После переезда (26.11) боевой контур — локальная Windows-машина, а боевого
       # бокса нет: команда `systemctl` или SSH-выкатка в такой памятке тратит ход
