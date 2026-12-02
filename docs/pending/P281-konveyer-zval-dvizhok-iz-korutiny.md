@@ -72,3 +72,16 @@ MiniMax. Движок берёт слот вызова **синхронным** 
 - [P253](P253-lenta-khaba-i-chast-publikaciy-padayut-s-event-loop.md) — сторож, который это ловит.
 - [P277](P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) — ёмкость движка: без неё отказ ушёл бы ещё и в «занято».
 - `modules/conveyor/runner.py`, `modules/conveyor/classify.py`, `infra/windows/classifier_parity.py`.
+
+## Остальные пути проверены (02.12)
+
+Раз сторож встал в бою, все места, зовущие движок, перебраны — остальные
+звонят его правильно:
+
+| путь | как зовёт движок | живой признак |
+|---|---|---|
+| классификатор (`tasks/celery_app.py`) | `await asyncio.to_thread(headless.classify_posts, …)` | вызовы `label=headless` после рестарта — `ok=true` |
+| discovery (`modules/discovery/ai_categorizer.py`) | `await asyncio.to_thread(_call_engine, …)` | то же |
+| ad_network (судья, диалог, дистилляция) | `await asyncio.to_thread(headless.chat, …)` | то же |
+| переписывание постов (`tasks/parsing_scheduler_tasks.py`) | `await asyncio.to_thread(_rewrite_posts, …)` | вызовы `label=post_rewrite` в 19:18–19:29 — `ok=true` |
+| **конвейер** (`modules/conveyor/runner.py`)** | **было прямо из корутины** | **было `runtime` × 4 в 19:23** |
