@@ -262,6 +262,25 @@ _MEMORY_MARKERS = (
     "out of memory",
     "oom",
 )
+#: Признаки отказа «диалог не сохранился» (P280).
+#:
+#: CLI отвечает: «Conversation history could not be safely updated. Please
+#: retry.» — то есть модель **отработала** (в журнале есть ``outputTokens``),
+#: а упал сам CLI, не сумев записать историю диалога. Это не поломка движка и
+#: не отказ сети: это испорченное состояние диалога, которое чинится сбросом
+#: состояния CLI и повтором вызова.
+_HISTORY_MARKERS = (
+    "conversation history could not be safely updated",
+    "could not be safely updated",
+)
+#: Причина отказа «диалог не сохранился».
+REASON_CONVERSATION_HISTORY = "conversation_history"
+#: Отказы, которые движок **чинит сам** (повтором со сбросом состояния CLI).
+#:
+#: За них платить не надо: повтор уже внутри движка, и если он не помог —
+#: чанк ждёт следующего среза. Решение владельца 02.12 по P280: «не платить,
+#: лечить повтором» (по аналогии с решением 25.11 про отказ по ёмкости).
+SELF_HEALED_REASONS = (REASON_CONVERSATION_HISTORY,)
 #: Отмечать ли активацию в журнале Кармана (``POST /api/minimax/activations``).
 #:
 #: По контракту 14.11 (ответ Кармана, id 142) — **не отмечаем**: «в карман
@@ -1128,15 +1147,50 @@ def _is_auth_error(detail: str) -> bool:
     return any(marker in low for marker in _AUTH_MARKERS)
 
 
+def _is_history_failure(detail: str) -> bool:
+    """Не смог ли CLI сохранить историю диалога (P280).
+
+    Отказ повторяемый и лечится повтором: состояние диалога испорчено, а
+    свежая сессия его чинит. Ни сеть, ни аккаунт, ни движок тут ни при чём —
+    поэтому это **отдельный класс**, а не общий ``engine_failed``.
+    """
+    low = (detail or "").lower()
+    if not low:
+        return False
+    return any(marker in low for marker in _HISTORY_MARKERS)
+
+
 def _classify_failure(detail: str, default: str = "engine_failed") -> str:
     """Разобрать отказ CLI: кончились очки, протух вход или что-то ещё."""
     if _is_quota_error(detail):
         return "quota_exhausted"
     if _is_auth_error(detail):
         return "auth_expired"
+    if _is_history_failure(detail):
+        return REASON_CONVERSATION_HISTORY
     if _looks_like_memory_failure(detail):
         return "engine_oom"
     return default
+
+
+def _extract_payload(stdout: str) -> Dict[str, Any]:
+    """Достать из вывода CLI объект ``exec.result`` — ответ агента.
+
+    CLI печатает в stdout несколько JSON-строк построчно; нужна та, у которой
+    ``type`` = ``exec.result``. Пустой словарь — ответа нет (значит, отказ
+    разбирается по stderr).
+    """
+    for line in reversed((stdout or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("type") == "exec.result":
+            return candidate
+    return {}
 
 
 def _state_max_mb() -> float:
@@ -1425,7 +1479,18 @@ def run_classification(
         # Слот и проверка памяти — **общие для движка**, а не только для
         # discovery (``DISCOVERY_RECHECK_MAX_CONCURRENT`` покрывал лишь ночной
         # срез): CLI поднимает любая волна, сборник и переписывание.
-        lease = minimax_capacity.lease(ttl_seconds=int(limit) + 120)
+        # Слот берётся на **все** попытки вызова: повтор (сброс состояния CLI
+        # при сбое по памяти или при отказе «диалог не сохранился») делается
+        # внутри той же аренды. Потолок, посчитанный на одну попытку, протух бы
+        # посреди повтора — и в это окно влез бы ещё один вызов, то есть ровно
+        # та неразобранность, ради которой починка ёмкости и делалась
+        # (P277, P280).
+        lease = minimax_capacity.lease(
+            ttl_seconds=minimax_capacity.slot_ttl_seconds(
+                attempts=2,
+                call_timeout=int(limit),
+            )
+        )
         if not lease.ok:
             logger.warning(
                 "minimax: вызов не запускаю — %s (%s)",
@@ -1447,6 +1512,7 @@ def run_classification(
         stdout = ""
         stderr = ""
         mem_killed = False
+        payload: Dict[str, Any] = {}
         for attempt in range(2):
             proc = subprocess.run(
                 cmd,
@@ -1459,6 +1525,35 @@ def run_classification(
             )
             stdout = (proc.stdout or "").strip()
             stderr = (proc.stderr or "").strip()
+            payload = _extract_payload(stdout)
+
+            # ── Отказ «диалог не сохранился» (P280) ─────────────────────────
+            #
+            # Модель отработала, а CLI упал, не сумев записать историю диалога,
+            # и сам просит повторить. Это **испорченное состояние диалога**, а
+            # не поломка движка: свежая сессия чинит его, поэтому состояние CLI
+            # сбрасывается и вызов повторяется один раз — ровно как при сбое
+            # по памяти.
+            #
+            # Повтор делается **внутри той же аренды слота**, поэтому потолок
+            # жизни слота обязан пережить обе попытки (см.
+            # ``minimax_capacity.slot_ttl_seconds(attempts=2)``).
+            history_detail = ""
+            if payload and payload.get("status") != "succeeded":
+                history_detail = str((payload.get("error") or {}).get("message") or "")
+            if not _is_history_failure(history_detail) and _is_history_failure(stderr):
+                history_detail = stderr
+            if _is_history_failure(history_detail):
+                if attempt:
+                    break
+                logger.warning(
+                    "minimax: CLI не сохранил историю диалога (%s) — "
+                    "состояние сброшено, повторяю вызов",
+                    history_detail[:120],
+                )
+                _reset_cli_state(account.data_dir)
+                continue
+
             if not _killed_by_memory(proc.returncode, stderr):
                 break
             # Ядро сняло процесс — это про бокс; V8, отказавший по своей куче
@@ -1497,18 +1592,6 @@ def run_classification(
             "mem_available_mb": lease.details.get("mem_available_mb"),
         }
 
-        payload: Dict[str, Any] = {}
-        for line in reversed(stdout.splitlines()):
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                candidate = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(candidate, dict) and candidate.get("type") == "exec.result":
-                payload = candidate
-                break
         if payload:
             details["status"] = payload.get("status")
             details["model"] = (payload.get("model") or {}).get("modelId")

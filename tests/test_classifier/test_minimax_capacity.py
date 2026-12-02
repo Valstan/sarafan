@@ -513,3 +513,42 @@ def test_engine_releases_slot_after_the_call(tmp_path, monkeypatch):
     mx.run_classification(_area(tmp_path), system="S", user="U", task="T")
 
     assert not fake.keys, "слот должен быть отпущен"
+
+
+def test_engine_takes_slot_with_ttl_for_two_attempts(tmp_path, monkeypatch):
+    """Аренда слота берётся на **две** попытки вызова (P280).
+
+    Повтор (сброс состояния CLI) делается внутри той же аренды: потолок,
+    посчитанный на одну попытку, протух бы посреди повтора, и в это окно влез
+    бы ещё один вызов — ровно та неразобранность, ради которой починка ёмкости
+    и делалась (P277).
+
+    Потолок считается от потолка **этого** вызова: одна попытка живёт
+    ``MINIMAX_TIMEOUT + 60`` секунд, две — вдвое больше.
+    """
+    monkeypatch.setenv(capacity.ENV_ENABLED, "1")
+    monkeypatch.setenv(mx.ENV_CLI, sys.executable)
+    monkeypatch.setenv(mx.ENV_TIMEOUT, "240")
+    monkeypatch.setattr(capacity, "_client", FakeRedis())
+    monkeypatch.setattr(capacity, "mem_available_mb", lambda: 664)
+    ttls = []
+
+    def _acquire(*, ttl_seconds=None, wait_seconds=None):
+        ttls.append(ttl_seconds)
+        return 0, "token"
+
+    monkeypatch.setattr(capacity, "acquire_slot", _acquire)
+    payload = json.dumps(
+        {"type": "exec.result", "status": "succeeded", "output": '{"verdicts": []}'}
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kwargs: _fake_proc(0, stdout=payload),
+    )
+
+    mx.run_classification(_area(tmp_path), system="S", user="U", task="T")
+
+    assert ttls, "слот должен браться с явным потолком жизни"
+    per_attempt = 240 + capacity.CALL_ATTEMPT_OVERHEAD_SECONDS
+    assert ttls[0] >= 2 * per_attempt + capacity.SLOT_TTL_MARGIN_SECONDS

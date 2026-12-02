@@ -119,6 +119,7 @@ def chat(*, engine: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
     # иначе общий предохранитель закрыл бы контур на полчаса из-за одного
     # аккаунта, тогда как пул разберётся сам.
     if name == "minimax":
+        from modules.minimax_engine import SELF_HEALED_REASONS
         from modules.minimax_engine import chat as _minimax_chat
 
         result = _minimax_chat(posts=posts, task=task, **kwargs)
@@ -127,6 +128,19 @@ def chat(*, engine: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
             return result
         reason = str(result.get("reason") or "engine_failed")
         detail = str(result.get("detail") or "")[:160]
+        # Отказ, который движок **чинит сам**: повтор со сбросом состояния CLI
+        # уже отработал внутри движка («диалог не сохранился», P280). Платить
+        # за него не надо — решение владельца 02.12: «не платить, лечить
+        # повтором». Чанк без вердикта дождётся следующего среза.
+        if reason in SELF_HEALED_REASONS:
+            logger.warning(
+                "headless: MiniMax не ответил (%s%s) — отказ движок чинит сам "
+                "(повтор со сбросом состояния), платная страховка пропущена, "
+                "чанк без вердикта",
+                reason,
+                (", %s" % detail) if detail else "",
+            )
+            return result
         # ⚠️ ``engine_guard`` — предохранитель **free-тира** (каталог моделей
         # Опенкода), у него своя область отказа. Отказ MiniMax сюда не сдаём:
         # ``quota_exhausted`` открыл бы тот предохранитель на полчаса ради
