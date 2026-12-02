@@ -103,3 +103,21 @@ def test_global_switch_still_wins_over_per_call(monkeypatch):
 
     assert out["ok"] is False
     assert paid == [], "общая ручка «платить нельзя» — последнее слово"
+
+
+def test_paid_fallback_skipped_for_self_healed_reason(monkeypatch):
+    """Отказ, который движок чинит сам, — платить за него нельзя (P280).
+
+    Отказ «диалог не сохранился» движок уже починил повтором со сбросом
+    состояния CLI. Если и повтор не помог — чанк ждёт следующего среза, а
+    платить за него не надо (решение владельца 02.12: «не платить, лечить
+    повтором»).
+    """
+    monkeypatch.delenv("CLASSIFIER_PAID_FALLBACK", raising=False)
+    _minimax_failing(monkeypatch, "conversation_history")
+    paid = _paid_spy(monkeypatch)
+
+    out = headless.chat(user="u", system="s", engine="minimax")
+
+    assert out["ok"] is False
+    assert paid == [], "за отказ, который движок чинит повтором, платить нельзя"
