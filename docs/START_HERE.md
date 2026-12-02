@@ -1,22 +1,15 @@
 # START HERE (AI / новая сессия)
 
-Если что-то в документации расходится с кодом — приоритет у кода и реальных конфигов сервера.
+Если что-то в документации расходится с кодом — приоритет у кода и реальных
+конфигов машины.
 
-**Одно окружение.** Боевой контур — **локальная машина владельца** (Windows,
-systemd заменён задачами планировщика): PostgreSQL, Redis, веб, воркеры и beat
-живут на ней. Старый Ubuntu-VPS **удалён 30.11**, SSH-доступа к нему больше
-нет. **Раздел 10 — про локальный стенд**; разделы 0–9 ниже описывают старую
-топологию и оставлены как справка (переезд описан в
-[`MIGRATION_TO_WINDOWS.md`](MIGRATION_TO_WINDOWS.md), актуальное состояние
-контура — в [`docs/ops/HOSTS.md`](ops/HOSTS.md)).
-
----
-
-## Удалённый доступ к продакшену (важно для AI)
-
-Прод — **локальная машина владельца**: `127.0.0.1:8000`, задачи планировщика
-Windows, журналы в `logs/`. MCP-серверы в IDE для этого проекта **не
-используются** (см. **[`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)**).
+> **Одно окружение.** Боевой контур — **локальная Windows-машина владельца**:
+> PostgreSQL, Redis, веб, воркеры и beat живут на ней, в задачах планировщика
+> Windows. Старый Ubuntu-VPS **удалён 30.11**, SSH-доступа к нему больше нет.
+> Правило «прод только по SSH» ([`REMOTE_ACCESS.md`](REMOTE_ACCESS.md)) остаётся
+> в силе для будущего прода. Порядок выкатки —
+> [`/reliz`](../.claude/commands/reliz.md), эксплуатация —
+> [`OPERATIONS.md`](OPERATIONS.md).
 
 ---
 
@@ -25,7 +18,7 @@ Windows, журналы в `logs/`. MCP-серверы в IDE для этого 
 **Перед любой работой AI должен синхронизироваться:**
 
 ```bash
-cd ~/SETKA
+cd D:\valstan\REPO\sarafan
 git status
 git fetch origin
 git pull origin $(git branch --show-current)
@@ -34,15 +27,33 @@ git log --oneline -5
 
 Это гарантирует актуальность кода и предотвращает конфликты.
 
----
+> ⚠️ Эта папка — она же рабочая копия **боевого контура**: отсюда запущены
+> задачи планировщика. `git pull` поверх незакоммиченной правки переписывает
+> файлы под живыми процессами, а рестарт задач после этого поднимает уже
+> другой код. Перед выкаткой дерево должно быть чистым (см. `/reliz`, Шаг 5).
 
-## 0) VPS и окружение
+## 0) Окружение
 
-- ОС: Ubuntu 24.04.3 LTS
-- Проект: `~/SETKA` (в удалённом шелле разворачивается сам)
-- Переменные окружения: env-файл приложения на боксе, `600 root:root` — секреты только там, не коммитить
-- Systemd-сервисы: `setka`, `setka-celery-worker`, `setka-celery-beat`, `setka-vk-bot` (демон ВК-бота САРАФАНа)
-- FastAPI слушает `127.0.0.1:8000`, наружу проксирует Nginx
+| Что | Где | Порт / адрес |
+|---|---|---|
+| Репозиторий | `D:\valstan\REPO\sarafan` | — |
+| Python 3.12 + venv | `venv\Scripts\python.exe` | — |
+| PostgreSQL 17.6 (боевая база `sarafan`) | portable-сборка, кластер `downloads\pgdata` | `127.0.0.1:5433` |
+| Redis (брокер и кеш) | задача `setka-redis` | `127.0.0.1:6379` |
+| Веб (FastAPI/uvicorn) | задача `setka` | `127.0.0.1:8000` |
+| Воркеры | задачи `setka-celery-worker` (`celery`), `setka-celery-worker-wave` (`wave,digest`) | — |
+| Beat | задача `setka-celery-beat` | — |
+| VK-бот, приём радара | задачи `setka-vk-bot`, `setka-radar-intake` | — |
+| env-файл | `config\local-stand.env` (машинный, в git не едет) | — |
+| Логи | `logs\` (отдельный файл на юнит) | — |
+
+> Порт PostgreSQL **5433** — не ошибка: на машине уже был чужой PostgreSQL на
+> 5432, и свой кластер поднят на свободном порту, чтобы его не трогать.
+> **5432 — не наш**, в боевой контур не входит.
+
+Переменные окружения: env-файл приложения, `config\local-stand.env` — секреты
+только там, не коммитить. На Windows его читает сам процесс (переменная
+`SETKA_ENV_FILES`), потому что `EnvironmentFile=` из systemd здесь нет.
 
 ## 1) Источники истины в коде
 
@@ -55,87 +66,101 @@ git log --oneline -5
 
 ## 2) Быстрая проверка живости
 
-```bash
-systemctl status setka setka-celery-worker setka-celery-beat setka-vk-bot
-curl http://127.0.0.1:8000/api/health/
+```powershell
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/ -UseBasicParsing).StatusCode
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/full -UseBasicParsing).StatusCode
+Get-ScheduledTask -TaskName "setka*" | Select-Object TaskName, State
 ```
 
 Swagger: `http://127.0.0.1:8000/docs`
 
-## 3) Production: перезапуск сервисов
+Подробный срез состояния (очереди, бэклоги, публикации, пул движка, ошибки в
+логах, память машины) — одна команда, только чтение:
 
-```bash
-sudo systemctl restart setka setka-celery-worker setka-celery-beat setka-vk-bot
+```powershell
+.\venv\Scripts\python.exe scripts\local_status.py
 ```
 
-Логи: `~/SETKA/logs/` (есть logrotate).
+## 3) Перезапуск задач
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka -Start
+```
+
+> ⚠️ **`Stop-ScheduledTask` + `Start-ScheduledTask` НЕ перезапускают юнит — они
+> его размножают** (останавливается только верхушка цепочки, python-потомок
+> переживает её сиротой; замер 26.11: 11 веб-экземпляров за вечер — P255).
+> Правильный порядок — снять задачу → снять процессы → поднять задачу; это
+> делает `stop-unit.ps1`.
+
+Подробности — [`OPERATIONS.md`](OPERATIONS.md) §2.
 
 ## 4) Dev/ручной запуск
 
-FastAPI:
+FastAPI (для отладки; на бою работает задача `setka`):
 
-```bash
-cd ~/SETKA
-source venv/bin/activate
-python main.py
+```powershell
+.\venv\Scripts\python.exe main.py
 ```
 
-Celery:
+Celery — вручную (на бою работают задачи планировщика):
 
-```bash
-cd ~/SETKA
-source venv/bin/activate
-./scripts/start_celery.sh
+```powershell
+.\venv\Scripts\python.exe -m celery -A celery_app worker --loglevel=info --queues=celery --concurrency=1 --pool=threads
 ```
 
-Остановка:
-
-```bash
-./scripts/stop_celery.sh
-```
+> **Пул воркера — `threads`, не `solo`.** Prefork на Windows падает с
+> `PermissionError [WinError 5]`; при `solo` ETA-задачу (веер волны, веер
+> сводки) исполняет поток таймера celery, а обычные задачи — главный поток: оба
+> зовут общий event-loop, и он оказывается занят другим потоком (P253).
 
 ## 5) "Ребилд" backend и модулей
 
 Если менялись зависимости или окружение:
 
-```bash
-cd ~/SETKA
-source venv/bin/activate
-pip install -r requirements.txt
-sudo systemctl restart setka setka-celery-worker setka-celery-beat setka-vk-bot
+```powershell
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Если менялся только код — достаточно перезапуска сервисов.
+Если менялся только код — достаточно перезапуска задач (Шаг 3).
 
-## 6) Тестирование (НОВОЕ!)
+> ⚠️ `pip install -r requirements.txt` на боевой машине меняет окружение
+> **живых** процессов. Это выкатка: делать по слову владельца.
+
+## 6) Тестирование
 
 Проект использует pytest для unit-тестирования. **Все новые модули должны быть покрыты тестами.**
 
-```bash
-# Запуск всех unit-тестов
-cd ~/SETKA
-source venv/bin/activate
-pytest tests/ -v
+```powershell
+# Все unit-тесты
+.\venv\Scripts\python.exe -m pytest tests\ -q --basetemp=temp\pytest_win
 
 # С покрытием
-pytest tests/ --cov=modules --cov=tasks
+.\venv\Scripts\python.exe -m pytest tests\ --cov=modules --cov=tasks
 
 # Конкретный модуль
-pytest tests/test_filters/ -v
+.\venv\Scripts\python.exe -m pytest tests\test_filters\ -v
 ```
 
 Подробнее: [`docs/TESTING.md`](TESTING.md)
 
+> На Windows pytest падает на финальной уборке временных каталогов
+> (`PermissionError: [WinError 5]` в `%TEMP%`) — **не тесты проекта, а pytest
+> на этой машине**. Обход: `--basetemp` внутри репозитория.
+
 ### Pre-commit хуки
 
-```bash
+```powershell
 # Установка
-pip install pre-commit
+.\venv\Scripts\python.exe -m pip install pre-commit
 pre-commit install
 
 # Запуск вручную
 pre-commit run --all-files
 ```
+
+> `pre-commit run --all-files` идёт по `git ls-files` — **новые (untracked)
+> файлы он не видит**. Перед прогоном их надо добавить в индекс (`git add`).
 
 ## 7) Рабочий процесс разработки
 
@@ -148,6 +173,7 @@ pre-commit run --all-files
 6. **Описательный commit message** (Conventional Commits — `feat(scope): ...` + тело с контекстом, тестами, применением на проде) — заменяет старую запись в DEV_HISTORY (см. [ADR-0001](adr/0001-archive-dev-history.md)).
 7. Запустить тесты: `pytest tests/ -q`
 8. Запустить pre-commit: `pre-commit run --all-files`
+9. **Выкатка** — по процедуре [`/reliz`](../.claude/commands/reliz.md)
 
 ### При рефакторинге:
 1. Убедиться что тесты проходят
@@ -159,7 +185,8 @@ pre-commit run --all-files
 
 - UI: `/`, `/regions`, `/posts`, `/communities`, `/notifications`, `/tokens`, `/publisher`, `/monitoring`, `/schedule`
 - Метрики: `/metrics`
-- Nginx: `config/nginx_setka.conf` (живой конфиг техдомена), применять `scripts/apply_nginx_config.sh`
+- Карта доменов и транспорта витрины: [`docs/ops/HOSTS.md`](ops/HOSTS.md)
+- Миграции вручную (раннер `migrate.py` здесь нерабочий): [`OPERATIONS.md`](OPERATIONS.md) §5
 
 ## 9) Чек-лист завершения задачи
 
@@ -167,75 +194,16 @@ pre-commit run --all-files
 
 - [ ] Код соответствует требованиям типизации
 - [ ] Написаны/обновлены тесты для новых/изменённых модулей
-- [ ] `pytest tests/ -q` проходит
+- [ ] `pytest tests/ -q` проходит (и **число собранных тестов** правдоподобно)
 - [ ] `pre-commit run --all-files` проходит
 - [ ] Секреты не захардкожены
 - [ ] **Описательный commit message** (Conventional Commits + body с тестами и применением; см. [ADR-0001](adr/0001-archive-dev-history.md))
 - [ ] Синхронизация с git: `git pull` → `git add` → `git commit` → `git push`
+- [ ] Канон не описывает несуществующий контур: `python scripts/stand_canon_gate.py` — зелёный
 
 ---
 
-## 10) Локальный стенд (Windows)
-
-**Назначение.** Перенос боевого контура на машину владельца
-([ADR-0023](adr/0023-pereezd-boevogo-kontura-na-lokalnuyu-mashinu.md)). Прод
-при этом **не остановлен** и остаётся страховкой до отдельной команды
-владельца.
-
-### Состав
-
-| Компонент | Что | Где |
-|---|---|---|
-| Python | 3.12.10 + venv | `venv/` |
-| PostgreSQL | portable-сборка 17.6, порт **5433** | `downloads/pgsql`, кластер `downloads/pgdata` |
-| Redis | сборка для Windows 8.10.3, порт 6379 | `downloads/Redis-*` |
-| FastAPI | uvicorn, `127.0.0.1:8000` | `infra/windows/start-web.ps1` |
-| Celery | worker (`celery`), worker (`wave`,`digest`), beat | `infra/windows/start-*.ps1` |
-| env-файл | машинный, в git не едет | `config/local-stand.env` |
-
-> Порт PostgreSQL **5433** — не ошибка: на машине уже был чужой PostgreSQL на
-> 5432, и свой кластер поднят на свободном порту, чтобы его не трогать.
-
-### Запуск
-
-```powershell
-powershell -ExecutionPolicy Bypass -File infra\windows\start-web.ps1
-powershell -ExecutionPolicy Bypass -File infra\windows\start-worker.ps1
-powershell -ExecutionPolicy Bypass -File infra\windows\start-wave-worker.ps1
-powershell -ExecutionPolicy Bypass -File infra\windows\start-beat.ps1
-
-# круглосуточно: задачи планировщика Windows (по одной на юнит прода)
-powershell -ExecutionPolicy Bypass -File infra\windows\register-scheduled-tasks.ps1
-```
-
-### Проверки
-
-```powershell
-Invoke-WebRequest http://127.0.0.1:8000/api/health/ -UseBasicParsing   # 200
-Invoke-WebRequest http://127.0.0.1:8000/metrics     -UseBasicParsing   # 200
-.\venv\Scripts\python.exe -m pytest tests\ -q --basetemp=temp\pytest_win
-```
-
-> На Windows pytest падает на финальной уборке временных каталогов
-> (`PermissionError: [WinError 5]` в `%TEMP%`) — **не тесты проекта, а pytest
-> на этой машине**. Обход: `--basetemp` внутри репозитория.
-
-### Что нужно помнить
-
-* **Пул Celery на Windows — `threads`, а не `solo`.** Prefork падает с `WinError 5`,
-  а `solo` ещё и исполняет ETA-задачу в потоке таймера, забирая общий
-  event-loop (P253). Разбор — в комментарии `infra/windows/start-worker.ps1` и
-  в [`docs/AGENT_RUNTIME.md`](AGENT_RUNTIME.md) §5.
-  (см. [`AGENT_RUNTIME.md`](AGENT_RUNTIME.md) §5).
-* **env-файл читает сам процесс** (`SETKA_ENV_FILES`), потому что на Windows
-  нет systemd'овского `EnvironmentFile=`.
-* **Локальные `DATABASE_URL`/`REDIS_URL` заданы явно** — иначе bootstrap
-  подхватил бы из комнаты КАРМАНа **боевые** адреса, и локальный процесс
-  писал бы в продовую базу.
-* **Секреты в репозитории нет** и не появится; ключи приезжают из комнаты
-  КАРМАНа.
-
-### Агентный слой
+## 10) Агентный слой
 
 ```powershell
 .\venv\Scripts\python.exe -m gateway_mcp.bench --concurrency 1,4,8 --tasks 16 --latency 0.05
@@ -271,4 +239,4 @@ $env:CLASSIFIER_PAID_FALLBACK = "0"
 
 ---
 
-*Последнее обновление: 2026-11-26*
+*Последнее обновление: 2026-12-01*

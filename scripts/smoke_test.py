@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Post-deploy smoke-test для SETKA: dry-run прогон пайплайна без публикации.
 
-После рестарта сервисов (`/reliz` Шаг 8) полезно за один шаг убедиться, что
-пайплайн региона жив: токены валидны, VK отвечает, парсинг → фильтр → сборка
-сводки проходят. Возвращает exit-код, пригодный для автоматической проверки
-в `/reliz`.
+После рестарта задач планировщика (`/reliz` Шаг 7.5) полезно за один шаг
+убедиться, что пайплайн региона жив: токены валидны, VK отвечает, парсинг →
+фильтр → сборка сводки проходят. Возвращает exit-код, пригодный для
+автоматической проверки в `/reliz`.
 
 Механика: ставит ``parse_and_publish_theme(dry_run=True)`` **напрямую в Celery**
 и опрашивает ``AsyncResult`` — тем же способом, что web-эндпоинт diagnostics
@@ -12,11 +12,16 @@
 операторской сессией, и у post-deploy скрипта нет cookie (старый HTTP-путь
 падал на 401). Публикация и запись в БД при ``dry_run=True`` не происходят.
 
-Использование (на проде, из venv проекта — скрипт импортирует
-``tasks.celery_app``, поэтому чужим интерпретатором не запускается):
-    ssh sarafan "cd ~/SETKA && ./venv/bin/python scripts/smoke_test.py"
-    ssh sarafan "cd ~/SETKA && ./venv/bin/python scripts/smoke_test.py \\
-        --region mi --theme novost --min-posts 1"
+Использование (на боевом контуре — локальная машина владельца; из venv
+проекта — скрипт импортирует ``tasks.celery_app``, поэтому чужим
+интерпретатором не запускается). **`SETKA_ENV_FILES` обязателен:** без него
+процесс стартует с пустым окружением (``DATABASE_URL`` и ``REDIS_URL``
+теряются, а восстановление из vault невозможно) — на боевом контуре этот файл
+читает сам процесс, а из консоли переменной нет:
+
+    $env:SETKA_ENV_FILES = "D:\\valstan\\REPO\\sarafan\\config\\local-stand.env"
+    .\\venv\\Scripts\\python.exe scripts\\smoke_test.py
+    .\\venv\\Scripts\\python.exe scripts\\smoke_test.py --region mi --theme novost --min-posts 1
 
 Exit 0 — smoke прошёл; exit 1 — провал (детали в stderr); exit 2 — ошибка
 аргументов/постановки задачи; exit 3 — **не доказано**: diagnostics-задача ещё

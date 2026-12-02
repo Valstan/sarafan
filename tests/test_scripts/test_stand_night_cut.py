@@ -2,10 +2,16 @@
 
 Скрипт сводит критерии приёмки P253 к одному вердикту; здесь — проверка разбора:
 окно, разделение двух классов отбрасывания, счёт волн и сводки, платные вызовы.
+
+Отдельный блок — **три состояния гейта** (правка 01.12): у гейта появилось
+состояние «нечем судить» (данных нет), строка покрытия и вердикт «неполный».
+Тест на «данных нет» падает на коде до правки: там отсутствие данных было
+прозвано провалом.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import stand_night_cut as snc  # noqa: E402
 
 MSK = timezone(timedelta(hours=3))
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _line(ts: str, text: str) -> str:
@@ -643,3 +651,463 @@ def test_baseline_of_old_definition_is_not_taken(tmp_path) -> None:
     assert snc.load_baseline(path, "2026-11-29", since) is None
     snc.save_baseline(path, "2026-11-29", 58, 2, since)
     assert snc.load_baseline(path, "2026-11-29", since) is not None
+
+
+# --- Три состояния гейта и покрытие (правка 01.12) -------------------------
+#
+# Класс дефекта, который здесь закрывается: **отсутствие данных выдавалось за
+# провал ночи**. Журнал юнитов обнуляется на рестарте (P257) — после рестарта
+# «в логе 0» означало не «провал», а «нечем судить». Инструмент на здоровой
+# ноче краснел (P260).
+
+NIGHT_SINCE = "2026-11-30T21:40:00+03:00"
+NIGHT_UNTIL = "2026-12-01T05:00:00+03:00"
+
+
+def _write_log(path: Path, rows: list) -> None:
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _night_logs(
+    logs_dir: Path,
+    *,
+    wiped: bool = False,
+    sport_wave: bool = True,
+) -> None:
+    """Журналы воркеров за ночь 30.11→01.12.
+
+    ``wiped=True`` — журнал обнулён на рестарте в 23:00 (P257): в нём остались
+    строки **внутри** окна (23:00→05:00), но начала ночи он не покрывает.
+    Именно этот случай давал ложно-красный вердикт: «в логе 0 волн» читалось
+    как провал, хотя доказательств провала нет.
+
+    ``sport_wave=False`` — слот 22:50 не выполнен при полном журнале: это
+    **настоящий** провал.
+    """
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    if wiped:
+        rows = [
+            _line("2026-11-30 23:00:00,000", "worker: рестарт, журнал перезаписан"),
+            _line("2026-12-01 02:00:00,000", "worker: смена идёт"),
+            _line("2026-12-01 04:55:00,000", "worker: смена закрыта"),
+        ]
+        _write_log(logs_dir / "setka-worker.err.log", rows)
+        _write_log(logs_dir / "setka-wave-worker.err.log", rows)
+        return
+    common = [
+        _line("2026-11-30 21:35:00,000", "worker: старт смены"),
+        _line("2026-12-01 04:55:00,000", "worker: смена закрыта"),
+    ]
+    wave_rows = list(common)
+    wave_rows.append(
+        _line(
+            "2026-11-30 22:02:10,000",
+            "Task tasks.parsing_scheduler_tasks.parse_and_publish_theme[aaa] succeeded in 1.2s: {}",
+        )
+    )
+    wave_rows.append(
+        _line(
+            "2026-11-30 22:21:00,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[bbb] succeeded in 40s: {}",
+        )
+    )
+    if sport_wave:
+        wave_rows.append(
+            _line(
+                "2026-11-30 22:52:00,000",
+                "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[ccc] "
+                "succeeded in 35s: {}",
+            )
+        )
+    else:
+        wave_rows.append(_line("2026-11-30 22:58:00,000", "wave: слот 22:50 не отработал"))
+    _write_log(logs_dir / "setka-worker.err.log", common)
+    _write_log(logs_dir / "setka-wave-worker.err.log", wave_rows)
+
+
+def _prepare_night(tmp_path: Path, *, wiped: bool = False, sport_wave: bool = True) -> Path:
+    """Готовит «боевую» ночь: журналы, базу хвоста, журнал расхода."""
+    logs_dir = tmp_path / "logs"
+    _night_logs(logs_dir, wiped=wiped, sport_wave=sport_wave)
+    (logs_dir / "neural_usage.jsonl").write_text("", encoding="utf-8")
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(
+        '{"night": "2026-11-30", "ts": "2026-11-30T20:30:00+03:00", '
+        '"unacked": 58, "publication": 0, "definition": "night-own-v2"}',
+        encoding="utf-8",
+    )
+    return baseline
+
+
+def _patch_window(monkeypatch) -> None:
+    """Окно ночи задаётся явно — тест не зависит от часов на машине."""
+    since = datetime(2026, 11, 30, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 12, 1, 5, 0, tzinfo=MSK)
+    monkeypatch.setattr(
+        snc,
+        "night_window",
+        lambda now=None: {
+            "start": since,
+            "end": until,
+            "ready_at": until,
+            "mode": "verdict",
+            "night": "2026-11-30",
+        },
+    )
+
+
+def _run_night(tmp_path: Path, baseline: Path, monkeypatch) -> int:
+    """Прогон прибора по ночи 30.11→01.12 с подставленными источниками."""
+    _patch_window(monkeypatch)
+    monkeypatch.setattr(
+        snc,
+        "redis_snapshot",
+        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+    )
+    monkeypatch.setattr(
+        snc,
+        "digest_publications_db",
+        lambda since, until: {"regions": 84, "publications": 412},
+    )
+    return snc.main(
+        [
+            "--logs",
+            str(tmp_path / "logs"),
+            "--baseline",
+            str(baseline),
+            "--no-snapshot",
+        ]
+    )
+
+
+def test_night_without_data_is_not_a_failure(tmp_path, monkeypatch) -> None:
+    """Нет данных — это «нечем судить», а не провал ночи.
+
+    **Регрессия на правку 01.12.** До неё журнал, обнулённый на рестарте
+    (P257), давал «0 выполненных волн» — и гейт краснел: ночь оказывалась
+    «проваленной» без единого доказательства провала. На здоровой ноче
+    инструмент даёт провалы (P260).
+    """
+    baseline = _prepare_night(tmp_path, wiped=True)
+    code = _run_night(tmp_path, baseline, monkeypatch)
+    assert code == 2, "вердикт без данных не должен быть провалом"
+    assert code != 1
+
+
+def test_night_without_data_says_what_cannot_be_judged(tmp_path, monkeypatch, capsys) -> None:
+    """«Нечем судить» — с указанием, какой источник пуст и почему."""
+    baseline = _prepare_night(tmp_path, wiped=True)
+    _run_night(tmp_path, baseline, monkeypatch)
+    out = capsys.readouterr().out
+    assert "НЕЧЕМ СУДИТЬ" in out
+    assert "--- покрытие ---" in out
+    assert "судимо гейтов" in out
+    assert "обнулён на рестарте" in out
+
+
+def test_real_failure_stays_red(tmp_path, monkeypatch) -> None:
+    """Настоящий провал (волна не выполнена при полном журнале) — красный."""
+    baseline = _prepare_night(tmp_path, sport_wave=False)
+    code = _run_night(tmp_path, baseline, monkeypatch)
+    assert code == 1, "настоящий провал должен остаться провалом"
+
+
+def test_healthy_night_is_green(tmp_path, monkeypatch) -> None:
+    """Ночь с полными данными — честный зелёный вердикт."""
+    baseline = _prepare_night(tmp_path)
+    code = _run_night(tmp_path, baseline, monkeypatch)
+    assert code == 0
+
+
+def test_gate_count_did_not_shrink() -> None:
+    """Гейты не снимаются: их число и состав прежние (P260 — «функция не снимается»)."""
+    gates = snc.build_gates(
+        {"p253_diagnostics": 0, "revoked_by_class": {"wave": 0, "digest": 0, "other": 0}},
+        {"unacked": 0, "publication": 0},
+        {"paid_total": 0},
+        expect_waves=3,
+        expect_regions=84,
+        baseline={"publication": 0},
+        slots=[
+            {"name": "копир 22:00", "ok": True},
+            {"name": "admin 22:20", "ok": True},
+            {"name": "sport 22:50", "ok": True},
+        ],
+        digest_regions=84,
+    )
+    assert [gate["id"] for gate in gates] == [
+        "p253",
+        "revoked_publication",
+        "waves",
+        "digest",
+        "unacked",
+        "paid",
+    ]
+
+
+def test_gate_status_reads_old_and_new_format() -> None:
+    """Старый формат (два состояния) и новый (три) читаются одинаково."""
+    assert snc.gate_status({"ok": True, "judged": True}) == snc.GATE_PASS
+    assert snc.gate_status({"ok": False, "judged": True}) == snc.GATE_FAIL
+    assert snc.gate_status({"ok": False, "judged": False}) == snc.GATE_UNKNOWN
+    assert snc.gate_status({"ok": False, "judged": False, "status": "unknown"}) == snc.GATE_UNKNOWN
+    assert snc.gate_status({"ok": True, "judged": True, "status": "fail"}) == snc.GATE_FAIL
+
+
+def test_old_committed_report_is_readable_by_new_parser() -> None:
+    """Старый отчёт (`docs/ops/night_cut/*-verdict.json`) читается новым кодом."""
+    path = REPO_ROOT / "docs" / "ops" / "night_cut" / "2026-11-29-verdict.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    gates = data["gates"]
+    assert len(gates) == 6
+    statuses = {gate["id"]: snc.gate_status(gate) for gate in gates}
+    assert statuses["waves"] == snc.GATE_FAIL
+    assert statuses["digest"] == snc.GATE_FAIL
+    assert statuses["p253"] == snc.GATE_PASS
+
+
+def test_new_report_keeps_keys_the_old_parser_needs(tmp_path, monkeypatch) -> None:
+    """Новый отчёт открывается старым парсером: ключи на месте, типы прежние."""
+    baseline = _prepare_night(tmp_path)
+    out = tmp_path / "verdict.json"
+    _patch_window(monkeypatch)
+    monkeypatch.setattr(
+        snc,
+        "redis_snapshot",
+        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+    )
+    monkeypatch.setattr(
+        snc,
+        "digest_publications_db",
+        lambda since, until: {"regions": 84, "publications": 412},
+    )
+    snc.main(
+        [
+            "--logs",
+            str(tmp_path / "logs"),
+            "--baseline",
+            str(baseline),
+            "--no-snapshot",
+            "--out",
+            str(out),
+        ]
+    )
+    data = json.loads(out.read_text(encoding="utf-8"))
+    for gate in data["gates"]:
+        assert isinstance(gate["ok"], bool)
+        assert isinstance(gate["judged"], bool)
+        assert isinstance(gate["title"], str)
+        assert isinstance(gate["note"], str)
+        assert "id" in gate and "value" in gate and "expect" in gate
+    # старый парсер читает ровно эти поля
+    marks = ["OK " if gate["ok"] else "ПРОВАЛ" for gate in data["gates"]]
+    assert len(marks) == 6
+
+
+def test_mode_flag_allows_rejudging_an_old_night(tmp_path, monkeypatch) -> None:
+    """Вердикт за прошлую ночь снимается флагом `--mode` — часы не мешают.
+
+    Без этого флага прогон за вчерашнюю ночь объявлялся «ночь не закончена»:
+    режим выводился из текущего времени, а не из окна.
+    """
+    baseline = _prepare_night(tmp_path)
+    out = tmp_path / "verdict.json"
+    monkeypatch.setattr(
+        snc,
+        "redis_snapshot",
+        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+    )
+    monkeypatch.setattr(
+        snc,
+        "digest_publications_db",
+        lambda since, until: {"regions": 84, "publications": 412},
+    )
+    code = snc.main(
+        [
+            "--logs",
+            str(tmp_path / "logs"),
+            "--baseline",
+            str(baseline),
+            "--since",
+            NIGHT_SINCE,
+            "--until",
+            NIGHT_UNTIL,
+            "--mode",
+            "verdict",
+            "--no-snapshot",
+            "--out",
+            str(out),
+        ]
+    )
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["mode"] == "verdict"
+    assert data["night"] == "2026-11-30"
+    assert code == 0
+
+
+def test_coverage_reports_sources_and_judged_share() -> None:
+    """Строка покрытия: какие источники читались, какие пусты, сколько судимо."""
+    since = datetime(2026, 11, 30, 21, 40, tzinfo=MSK)
+    until = datetime(2026, 12, 1, 5, 0, tzinfo=MSK)
+    slots = [
+        {
+            "name": "копир 22:00",
+            "task": "parse_and_publish_theme",
+            "slot": "2026-11-30T22:00:00+03:00",
+        },
+        {
+            "name": "admin 22:20",
+            "task": "run_all_regions_theme",
+            "slot": "2026-11-30T22:20:00+03:00",
+        },
+        {
+            "name": "sport 22:50",
+            "task": "run_all_regions_theme",
+            "slot": "2026-11-30T22:50:00+03:00",
+        },
+    ]
+    wiped = snc.log_span("setka-wave-worker.err.log", [_line("2026-12-01 03:00:00,000", "x")])
+    coverage = snc.build_coverage(
+        spans=[wiped],
+        expected_logs=snc.WORKER_LOGS,
+        since=since,
+        until=until,
+        slots=slots,
+        digest_db=None,
+        baseline=None,
+        redis_stats={},
+        neural_journal_exists=False,
+    )
+    sources = coverage["sources"]
+    assert sources["worker_logs"]["usable"] is False
+    assert sources["worker_logs"]["reason"]
+    assert sources["wave_log"]["usable"] is False
+    assert sources["publications_db"]["usable"] is False
+    assert sources["baseline"]["usable"] is False
+    assert sources["neural_journal"]["usable"] is False
+
+
+def test_incomplete_verdict_is_never_green() -> None:
+    """Судима меньше половины гейтов — вердикт обязан быть «неполным»."""
+    gates = [
+        snc._gate("a", "A", 0, 0, True, True, ""),
+        snc._gate("b", "B", 0, 0, False, False, "", reason="нет данных"),
+        snc._gate("c", "C", 0, 0, False, False, "", reason="нет данных"),
+        snc._gate("d", "D", 0, 0, False, False, "", reason="нет данных"),
+    ]
+    coverage = snc.coverage_summary({}, gates)
+    assert coverage["judged_pct"] == 25.0
+    report = {"mode": "verdict", "gates": gates, "coverage": coverage, "night": "2026-11-30"}
+    verdict = snc.decide_verdict(report)
+    assert verdict != "pass"
+    assert "неполный" in verdict
+    assert "меньше половины" in verdict
+    assert snc.verdict_exit_code(verdict) == 2
+
+
+def test_verdict_reddens_only_on_a_real_failure() -> None:
+    """«Нечем судить» не краснит: краснеет только настоящий провал."""
+    passing = snc._gate("ok", "ok", 1, 1, True, True, "")
+    unknown = snc._gate("u", "u", 0, 0, False, False, "", reason="журнал обнулён")
+    coverage = snc.coverage_summary({}, [passing, unknown])
+    report = {"mode": "verdict", "gates": [passing, unknown], "coverage": coverage}
+    verdict = snc.decide_verdict(report)
+    assert verdict.startswith("неполный")
+    assert snc.verdict_exit_code(verdict) == 2
+
+    failing = snc._gate("f", "f", 0, 1, False, True, "")
+    coverage = snc.coverage_summary({}, [passing, failing])
+    report = {"mode": "verdict", "gates": [passing, failing], "coverage": coverage}
+    verdict = snc.decide_verdict(report)
+    assert verdict.startswith("провалы")
+    assert snc.verdict_exit_code(verdict) == 1
+
+
+def test_window_that_has_not_come_yet_is_not_a_failure(tmp_path) -> None:
+    """Ночь, которая ещё не наступила, — «нечем судить», а не провал."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "neural_usage.jsonl").write_text("", encoding="utf-8")
+    code = snc.main(
+        [
+            "--logs",
+            str(logs),
+            "--since",
+            "2026-12-01T21:40:00+03:00",
+            "--until",
+            "2026-12-02T05:00:00+03:00",
+            "--mode",
+            "verdict",
+            "--no-snapshot",
+            "--no-redis",
+            "--no-db",
+        ]
+    )
+    assert code == 2
+
+
+def test_journal_that_started_later_cannot_judge_the_night() -> None:
+    """Журнал расхода, начавшийся позже окна ночи, — «нечем судить».
+
+    Журнал переживает рестарт, но не живёт вечно: он начинается с 25.11 23:44.
+    Для ночи 01.11→02.11 «0 платных вызовов» — это не факт, а отсутствие
+    данных: без этой проверки гейт светился бы зелёным на ночи, которой
+    он не касался.
+    """
+    coverage = snc.build_coverage(
+        spans=[],
+        expected_logs=snc.WORKER_LOGS,
+        since=datetime(2026, 11, 1, 21, 40, tzinfo=MSK),
+        until=datetime(2026, 11, 2, 5, 0, tzinfo=MSK),
+        slots=[],
+        digest_db=None,
+        baseline=None,
+        redis_stats={},
+        neural_journal_exists=True,
+        neural_journal_since=datetime(2026, 11, 25, 23, 44, tzinfo=MSK),
+    )
+    journal = coverage["sources"]["neural_journal"]
+    assert journal["usable"] is False
+    assert "позже" in journal["reason"]
+
+
+def test_journal_first_moment_reads_the_earliest_row(tmp_path) -> None:
+    """Начало журнала расхода — по первой его строке."""
+    path = tmp_path / "neural_usage.jsonl"
+    path.write_text(
+        '{"ts": "2026-11-25T23:44:50.671960+00:00", "engine": "minimax"}\n'
+        '{"ts": "2026-11-26T00:00:00+00:00", "engine": "minimax"}\n',
+        encoding="utf-8",
+    )
+    first = snc.journal_first_moment(path)
+    assert first is not None
+    assert first == datetime(2026, 11, 25, 23, 44, 50, 671960, tzinfo=timezone.utc)
+    assert snc.journal_first_moment(tmp_path / "net.jsonl") is None
+
+
+def test_unknown_gate_is_not_silently_green() -> None:
+    """Гейт без данных не выглядит пройденным: у него есть явное состояние."""
+    gates = snc.build_gates(
+        {"p253_diagnostics": 0, "revoked_by_class": {"wave": 0, "digest": 0, "other": 0}},
+        {"unacked": 0, "publication": 0},
+        {"paid_total": 0},
+        expect_waves=3,
+        expect_regions=84,
+        baseline=None,
+        slots=[],
+        digest_regions=None,
+        coverage={
+            "sources": {
+                "worker_logs": {"usable": False, "reason": "журнал обнулён на рестарте"},
+                "wave_log": {"usable": False, "reason": "журнал обнулён на рестарте", "slots": {}},
+                "publications_db": {"usable": False, "reason": "база недоступна"},
+                "baseline": {"usable": False, "reason": "база не снята"},
+                "redis": {"usable": False, "reason": "хвост недоступен"},
+                "neural_journal": {"usable": False, "reason": "журнала нет"},
+            }
+        },
+    )
+    for gate in gates:
+        assert gate["status"] == snc.GATE_UNKNOWN
+        assert gate["judged"] is False
+        assert gate["reason"]

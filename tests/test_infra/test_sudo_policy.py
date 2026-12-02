@@ -98,4 +98,29 @@ def test_operations_doc_states_the_policy() -> None:
     text = OPERATIONS.read_text(encoding="utf-8")
     assert "infra/sudoers/valstan-dev" in text, "в OPERATIONS.md нет канона правила sudo"
     assert "NoNewPrivileges" in text, "в OPERATIONS.md не описана песочница движка"
-    assert "setka-worker" not in text, "OPERATIONS.md всё ещё ссылается на снятый белый список"
+
+    # Снятый белый список sudoers (`infra/sudoers/setka-worker`, удалён
+    # 21.10 вместе с ограничением valstan) не должен упоминаться в каноне.
+    #
+    # Проверка идёт по **артефакту** (путь к файлу в каталоге sudoers), а не
+    # по голой подстроке «setka-worker»: на боевой машине stderr-лог воркера
+    # очереди `celery` действительно называется `logs\setka-worker.err.log`
+    # (имя задаёт `Start-StandProcess -Name "setka-worker"` в
+    # `infra/windows/start-worker.ps1`), и упоминание живого файла лога —
+    # не возвращение снятого белого списка.
+    #
+    # Запрещено любое упоминание белого списка, а не только файла с этим
+    # именем: снятый список могли бы переименовать (например,
+    # `infra/sudoers/worker-allowlist`), и такой возврат тоже должен
+    # краснеть. Легальные файлы каталога — канон правила `valstan-dev` и
+    # его README — снятым списком не являются.
+    allowlist_refs = [
+        ref
+        for ref in re.findall(r"(?:infra/sudoers|sudoers\.d)/[\w.-]+", text)
+        if ref.rsplit("/", 1)[-1] not in ("valstan-dev", "README.md")
+    ]
+    assert (
+        not allowlist_refs
+    ), "OPERATIONS.md всё ещё ссылается на снятый белый список sudoers: " + ", ".join(
+        sorted(set(allowlist_refs))
+    )
