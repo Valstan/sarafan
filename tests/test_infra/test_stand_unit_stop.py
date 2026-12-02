@@ -66,11 +66,11 @@ SAMPLE_COMMAND_LINES: Dict[str, str] = {
     ),
     "setka-celery-worker": (
         '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app worker '
-        "--loglevel=info --queues=celery --concurrency=1 --pool=threads --hostname=celery@PC79"
+        "--loglevel=info --queues=celery --concurrency=2 --pool=threads --hostname=celery@PC79"
     ),
     "setka-celery-worker-wave": (
         '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app worker '
-        "--loglevel=info --queues=wave,digest --concurrency=2 --pool=threads --hostname=wave@PC79"
+        "--loglevel=info --queues=wave,digest --concurrency=4 --pool=threads --hostname=wave@PC79"
     ),
     "setka-celery-beat": (
         '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app beat '
@@ -171,20 +171,45 @@ def test_workers_do_not_use_solo_pool() -> None:
         ), f"{script.name}: пул воркера не threads — ETA-задачи снова у таймера"
 
 
-def test_wave_worker_has_two_publication_slots() -> None:
-    """У публикационного слота на стенде должно быть ДВА места.
+def test_wave_worker_has_several_publication_slots() -> None:
+    """У публикационного слота волн должно быть НЕСКОЛЬКО мест.
 
     На проде очередь `wave` обслуживают оба воркера
     (`--queues=celery,wave,digest` и `--queues=wave,digest`) — ADR-0022. На
-    стенде очередь `wave` забирает один юнит, поэтому два слота берутся
-    concurrency'ем пула. Замер 27.11: задача региона — 24.7 с, веер сводки —
+    стенде очередь `wave` забирает один юнит, поэтому слоты берутся
+    concurrency'ем пула. Замер 27.11: задача региона — 24,7 с, веер сводки —
     1–3 мин на регион; с одним слотом сводка забирает слот на часы и волны
     уходят в «кладбище» по сроку (26.11: волны 22:00 / 22:20 / 22:50 утрачены).
+
+    ⚠️ **02.12: два слота → четыре.** Прежние два — это лимит бокса (ядро одно,
+    1536 МБ RAM). На боевой машине 8 логических CPU и 15,8 ГБ RAM, а объём
+    волн большой: 84 региона × 2 темы ≈ 170 волн, и при двух слотах разбор
+    занимал ~4 часа (замер 02.12: очередь волн доходила до 172).
     """
     text = START_WAVE_WORKER.read_text(encoding="utf-8")
     assert (
+        "[int]$Concurrency = 4" in text
+    ), "у волнового воркера меньше четырёх слотов — разбор очереди волн растянется на часы (P233, P234)"
+    assert (
+        '"--concurrency=$Concurrency"' in text
+    ), "параметр concurrency не проброшен в командную строку воркера"
+
+
+def test_main_worker_has_more_than_one_slot() -> None:
+    """У основного воркера тоже больше одного слота.
+
+    Один слот — это лимит бокса (ядро одно, 1536 МБ RAM), а не смысл очереди:
+    задачи ждали друг друга часами, и волны уходили в «кладбище» по сроку
+    (ADR-0020, ADR-0022). На боевой машине 02.12 поднято до двух.
+
+    ⚠️ Конкурентность воркеров обязана быть не больше числа слотов движка
+    (``MINIMAX_CLI_MAX_CONCURRENT``): иначе лишние потоки упрутся в занятый
+    слот CLI и уйдут в платный DeepSeek (P277).
+    """
+    text = START_WORKER.read_text(encoding="utf-8")
+    assert (
         "[int]$Concurrency = 2" in text
-    ), "у волнового воркера один слот — сводка съест вечер, волны протухнут (P233, P234)"
+    ), "у основного воркера один слот — задачи будут ждать друг друга часами (ADR-0020, ADR-0022)"
     assert (
         '"--concurrency=$Concurrency"' in text
     ), "параметр concurrency не проброшен в командную строку воркера"
