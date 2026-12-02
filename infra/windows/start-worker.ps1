@@ -29,6 +29,19 @@ param(
     [string]$Hostname = "celery@%h",
     # Пул воркера: `threads`, а не `solo` — см. комментарий внизу файла.
     [string]$Pool = "threads",
+    # Сколько задач воркер исполняет одновременно.
+    #
+    # ⚠️ **Было 1 — и это был лимит бокса, а не смысл очереди** (ядро одно,
+    # 1536 МБ RAM). На боевой машине владельца 8 логических CPU и 15,8 ГБ RAM,
+    # а очередь `celery` копилась: 02.12 после сбоя контура в ней стояло 9
+    # задач, и волны ждали своей очереди часами (ADR-0020, ADR-0022).
+    #
+    # Два слота — это вдвое больше одновременных публикаций, но **не** вдвое
+    # больше вызовов движка: число слотов движка (`MINIMAX_CLI_MAX_CONCURRENT`)
+    # ограничивает и это. Поэтому поднимаем конкурентность **вместе** с числом
+    # слотов движка, иначе лишние потоки упрутся в занятый слот и уйдут в
+    # платный Дипсик (P277).
+    [int]$Concurrency = 2,
     [switch]$Foreground
 )
 
@@ -40,9 +53,9 @@ $proc = Start-StandProcess -Name "setka-worker" -LogFileName "celery-worker.log"
     "-m", "celery", "-A", "celery_app", "worker",
     "--loglevel=info",
     "--queues=$Queues",
-    "--concurrency=1",
+    "--concurrency=$Concurrency",
     "--pool=$Pool",
     "--hostname=$Hostname"
 )
 
-Write-Host "[setka-worker] pid=$($proc.Id) очереди: $Queues пул: $Pool"
+Write-Host "[setka-worker] pid=$($proc.Id) очереди: $Queues пул: $Pool слотов: $Concurrency"
