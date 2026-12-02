@@ -35,12 +35,8 @@ import memory_ceilings_gate as gate  # noqa: E402
 def _make_tree(tmp_path: Path, *, handoff_bytes: int, closed_bytes: int) -> Path:
     """Дерево с файлами заданного размера (байты — «ы» и пробелы)."""
     (tmp_path / "docs" / "pending").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "docs" / "SESSION_HANDOFF.md").write_text(
-        "ы" * handoff_bytes, encoding="utf-8"
-    )
-    (tmp_path / "docs" / "pending" / "CLOSED.md").write_text(
-        "ы" * closed_bytes, encoding="utf-8"
-    )
+    (tmp_path / "docs" / "SESSION_HANDOFF.md").write_text("ы" * handoff_bytes, encoding="utf-8")
+    (tmp_path / "docs" / "pending" / "CLOSED.md").write_text("ы" * closed_bytes, encoding="utf-8")
     return tmp_path
 
 

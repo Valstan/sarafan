@@ -117,9 +117,7 @@ def check_limits(root: Path) -> Result:
     for limit in LIMITS:
         path = root / limit.rel
         if not path.is_file():
-            missing.append(
-                f"{limit.rel}: файла нет — проверить потолок {limit.max_bytes} Б нечего"
-            )
+            missing.append(f"{limit.rel}: файла нет — проверить потолок {limit.max_bytes} Б нечего")
             continue
         size = path.stat().st_size
         summary.append(f"{limit.rel}: {size} Б из {limit.max_bytes} Б")
@@ -166,8 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for line in result.problems:
             print(f"  - {line}", file=sys.stderr)
         print(
-            "\nПотолки: handoff — стикер 16 КБ (страховка 64 КБ), "
-            "закрытые записи — 300 КБ.",
+            "\nПотолки: handoff — стикер 16 КБ (страховка 64 КБ), " "закрытые записи — 300 КБ.",
             file=sys.stderr,
         )
         return 1
