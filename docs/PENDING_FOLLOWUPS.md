@@ -123,6 +123,7 @@
 
 ## 🟡 Техдолги
 
+- **P277** [🔴 Ёмкость движка MiniMax: слот был один, а воркер волн работает в два потока — отказы уходили в платный DeepSeek](pending/P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P272** [🟡 У региона с главной группой группа с известным городом, но без района проходит по имени](pending/P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P271** [🟡 Путь по локалитетам даёт «свой» в чужом районе: общий ключ сети («Турек»)](pending/P271-lokalitety-obshchiy-klyuch-seti-dayot-svoy-v-chuzhom-rayone.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
