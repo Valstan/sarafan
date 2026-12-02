@@ -68,6 +68,10 @@ DEFAULT_MAX_CONCURRENT = 1
 DEFAULT_SLOT_TTL_SECONDS = 300
 DEFAULT_SLOT_WAIT_SECONDS = 300
 DEFAULT_MIN_AVAILABLE_MB = 384
+#: Потолок вызова, когда про потолок вызова ничего не известно.
+DEFAULT_CALL_TIMEOUT = 120
+#: Запас между потолком вызова и потолком жизни слота, сек.
+SLOT_TTL_MARGIN_SECONDS = 120
 
 KEY_PREFIX = "setka:minimax_cli_slot:"
 
@@ -152,10 +156,39 @@ def max_concurrent() -> int:
 
 
 def slot_ttl_seconds() -> int:
+    """Потолок жизни слота, сек.
+
+    **Не меньше потолка вызова + запас.** Иначе слот истекает посреди длинного
+    вызова: вызов ещё идёт, а следующий уже стартовал — ёмкость перестаёт быть
+    ёмкостью, и на боксе оказывается CLI больше, чем разрешено. Замер 02.12
+    (Windows-машина): вызов 20 постов шёл ~163 с при потолке вызова 180 с и
+    TTL слота 300 с — запас таял, а при потолке 300 с TTL 300 с уже истекал бы
+    в момент отказа по таймауту.
+
+    Настроенное значение (``MINIMAX_CLI_SLOT_TTL_SECONDS``) — **нижняя граница**,
+    а не потолок: меньше потолка вызова слот быть не должен никогда.
+    """
+    configured = max(60, int(float(os.getenv(ENV_SLOT_TTL_SECONDS) or DEFAULT_SLOT_TTL_SECONDS)))
+    return max(configured, call_timeout_seconds() + SLOT_TTL_MARGIN_SECONDS)
+
+
+def call_timeout_seconds() -> int:
+    """Потолок одного вызова CLI на этой машине, сек.
+
+    Тот же потолок, что уходит в ``--timeout`` CLI (у MiniMax это
+    ``MINIMAX_PUBLISH_TIMEOUT`` через ``config.opencode``) ⇒ слот и вызов
+    считаются от одной величины, и разъехаться они не могут.
+    """
     try:
-        return max(60, int(float(os.getenv(ENV_SLOT_TTL_SECONDS) or DEFAULT_SLOT_TTL_SECONDS)))
-    except ValueError:
-        return DEFAULT_SLOT_TTL_SECONDS
+        from config.opencode import get_publish_timeout_for_engine
+
+        timeout = float(get_publish_timeout_for_engine("minimax"))
+    except Exception:  # noqa: BLE001 — конфиг не импортируется: берём env
+        try:
+            timeout = float(os.getenv("MINIMAX_TIMEOUT") or DEFAULT_CALL_TIMEOUT)
+        except ValueError:
+            timeout = float(DEFAULT_CALL_TIMEOUT)
+    return max(60, int(timeout))
 
 
 def slot_wait_seconds() -> int:

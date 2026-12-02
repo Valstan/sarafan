@@ -87,3 +87,16 @@ repos:
         pass_filenames: false
         files: ^(AGENTS\.md|docs/(PROJECT_LENS|EXPERTS|INTAKE)\.md|scripts/brain_gate\.py)$
         stages: [pre-commit]
+
+      # Гейт живого контура: памятки выкатки не должны описывать удалённый VPS.
+      # После переезда (26.11) боевой контур — локальная Windows-машина, а боевого
+      # бокса нет: команда `systemctl` или SSH-выкатка в такой памятке тратит ход
+      # агента в никуда, а читатель канона принимает несуществующий прод за факт.
+      # Гейт ловит и обратный откат — вырезанный живой контур (белый список).
+      - id: stand-canon
+        name: stand canon (no dead-prod release instructions)
+        entry: python scripts/stand_canon_gate.py
+        language: system
+        pass_filenames: false
+        files: ^(\.claude/commands/(reliz|close_session)\.md|docs/(OPERATIONS|START_HERE)\.md|scripts/stand_canon_gate\.py)$
+        stages: [pre-commit]
