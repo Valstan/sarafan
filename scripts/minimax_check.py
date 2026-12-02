@@ -171,7 +171,12 @@ async def main() -> int:
         else:
             from modules.minimax_engine import chat as minimax_chat
 
-            result = minimax_chat(
+            # ⚠️ Движок берёт слот **синхронным** Redis, а сторож P253 запрещает
+            # это из корутины (он блокирует event-loop). В бою движок зовут через
+            # ``asyncio.to_thread`` — и проба обязана так же, иначе она падает
+            # с «синхронный Redis из корутины запрещён» и не проверяет ничего.
+            result = await asyncio.to_thread(
+                minimax_chat,
                 system=headless.build_system_prompt(postulates),
                 user=headless.build_user_prompt(pending),
                 posts=len(pending),

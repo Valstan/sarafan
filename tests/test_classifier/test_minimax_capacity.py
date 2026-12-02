@@ -316,6 +316,50 @@ def test_disabled_capacity_lets_everything_through(monkeypatch):
     assert lease.details.get("capacity_check") == "disabled"
 
 
+# ── потолок жизни слота не короче потолка вызова ──────────────────────────
+#
+# Слот — Redis-блокировка с TTL. Если TTL короче потолка вызова, слот истекает
+# **посреди** вызова: вызов ещё идёт, а следующий уже стартовал — ёмкость
+# перестаёт быть ёмкостью. Замер 02.12 (Windows-машина): вызов 20 постов шёл
+# ~163 с при потолке вызова 180 с и TTL слота 300 с; при поднятом потолке вызова
+# 300 с TTL 300 с истекал бы в момент отказа по таймауту.
+
+
+def test_call_timeout_follows_publish_timeout(monkeypatch):
+    """Потолок вызова берётся у движка — того же, что уходит в ``--timeout`` CLI."""
+    monkeypatch.setenv("MINIMAX_PUBLISH_TIMEOUT", "300")
+
+    assert capacity.call_timeout_seconds() == 300
+
+
+def test_slot_ttl_is_never_shorter_than_call_timeout(monkeypatch):
+    """TTL слота — не короче потолка вызова плюс запас."""
+    monkeypatch.setenv("MINIMAX_PUBLISH_TIMEOUT", "300")
+    monkeypatch.delenv(capacity.ENV_SLOT_TTL_SECONDS, raising=False)
+
+    ttl = capacity.slot_ttl_seconds()
+
+    assert ttl >= 300 + capacity.SLOT_TTL_MARGIN_SECONDS
+
+
+def test_configured_slot_ttl_wins_when_it_is_longer(monkeypatch):
+    """Настроенный TTL — нижняя граница; если он больше, берём его."""
+    monkeypatch.setenv("MINIMAX_PUBLISH_TIMEOUT", "180")
+    monkeypatch.setenv(capacity.ENV_SLOT_TTL_SECONDS, "900")
+
+    assert capacity.slot_ttl_seconds() == 900
+
+
+def test_slot_ttl_survives_broken_publish_timeout(monkeypatch):
+    """Потолок вызова нечитаем — TTL всё равно не короче дефолта с запасом."""
+    monkeypatch.setenv("MINIMAX_PUBLISH_TIMEOUT", "не-число")
+    monkeypatch.delenv(capacity.ENV_SLOT_TTL_SECONDS, raising=False)
+
+    ttl = capacity.slot_ttl_seconds()
+
+    assert ttl >= capacity.DEFAULT_CALL_TIMEOUT + capacity.SLOT_TTL_MARGIN_SECONDS
+
+
 # ── движок: вызов не запускается, когда бокс не тянет ─────────────────────
 
 
