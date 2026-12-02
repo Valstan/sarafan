@@ -767,7 +767,7 @@ def _run_night(tmp_path: Path, baseline: Path, monkeypatch) -> int:
     monkeypatch.setattr(
         snc,
         "digest_publications_db",
-        lambda since, until: {"regions": 84, "publications": 412},
+        lambda since, until: ({"regions": 84, "publications": 412}, ""),
     )
     return snc.main(
         [
@@ -879,7 +879,7 @@ def test_new_report_keeps_keys_the_old_parser_needs(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(
         snc,
         "digest_publications_db",
-        lambda since, until: {"regions": 84, "publications": 412},
+        lambda since, until: ({"regions": 84, "publications": 412}, ""),
     )
     snc.main(
         [
@@ -920,7 +920,7 @@ def test_mode_flag_allows_rejudging_an_old_night(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         snc,
         "digest_publications_db",
-        lambda since, until: {"regions": 84, "publications": 412},
+        lambda since, until: ({"regions": 84, "publications": 412}, ""),
     )
     code = snc.main(
         [
@@ -1111,3 +1111,70 @@ def test_unknown_gate_is_not_silently_green() -> None:
         assert gate["status"] == snc.GATE_UNKNOWN
         assert gate["judged"] is False
         assert gate["reason"]
+
+
+class TestDatabaseReadIsHonest:
+    """Журнал публикаций: прибор читает его по общей петле и называет причину отказа.
+
+    **Класс отказа.** Вердикт ночи 02.12→03.12: гейт сборников сводки — «нечем
+    судить», причина «живая база недоступна — журнал публикаций не прочитан», а
+    **почему** база недоступна — не знал никто: отказ глотался молча.
+
+    **Почему база была недоступна.** Запрос шёл через `asyncio.run`, то есть
+    поднимал **свою** петлю, тогда как пул asyncpg привязан к общей петле
+    процесса ([utils/celery_asyncio](../../utils/celery_asyncio.py)). В воркере это
+    давало отказ вида «Future attached to a different loop». Вне воркера (ручной
+    прогон) запрос проходил — прибор врал **только на бою**, где он и работает.
+    """
+
+    def test_read_goes_through_shared_loop(self, monkeypatch) -> None:
+        """Запрос идёт через общую петлю, а не через свою."""
+        import utils.celery_asyncio as ca
+
+        calls = []
+
+        def _fake_run_coro(coro):
+            calls.append(coro)
+            coro.close()
+            return {"regions": 7, "publications": 9}
+
+        monkeypatch.setattr(ca, "run_coro", _fake_run_coro)
+        data, reason = snc.digest_publications_db(
+            datetime(2026, 12, 2, 21, 40, tzinfo=timezone.utc),
+            datetime(2026, 12, 2, 23, 55, tzinfo=timezone.utc),
+        )
+        assert calls, "запрос ушёл мимо общей петли"
+        assert data == {"regions": 7, "publications": 9}
+        assert reason == ""
+
+    def test_failure_names_the_cause(self, monkeypatch) -> None:
+        """Отказ возвращает причину, а не молчаливый None."""
+        import utils.celery_asyncio as ca
+
+        def _boom(coro):
+            coro.close()
+            raise RuntimeError("Future attached to a different loop")
+
+        monkeypatch.setattr(ca, "run_coro", _boom)
+        data, reason = snc.digest_publications_db(
+            datetime(2026, 12, 2, 21, 40, tzinfo=timezone.utc),
+            datetime(2026, 12, 2, 23, 55, tzinfo=timezone.utc),
+        )
+        assert data is None
+        assert "RuntimeError" in reason
+        assert "different loop" in reason
+
+    def test_coverage_reason_carries_the_cause(self) -> None:
+        """В отчёте видно, ПОЧЕМУ база не прочитана, а не только что не прочитана."""
+        coverage = snc.build_coverage(
+            spans=[],
+            expected_logs=snc.WORKER_LOGS,
+            since=datetime(2026, 12, 2, 21, 40, tzinfo=timezone.utc),
+            until=datetime(2026, 12, 2, 23, 55, tzinfo=timezone.utc),
+            slots=[],
+            digest_db=None,
+            digest_db_reason="RuntimeError: Future attached to a different loop",
+        )
+        reason = coverage["sources"]["publications_db"]["reason"]
+        assert "Future attached to a different loop" in reason
+        assert "не прочитан" in reason

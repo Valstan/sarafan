@@ -171,6 +171,38 @@ class TestMissingLiveContourFails:
         assert problems, "нарушенный порядок шагов выкатки не пойман"
 
 
+class TestSessionMemosAreInScope:
+    """Стартовая и проверочная памятки — тоже живые памятки выкатки.
+
+    **Класс отказа.** `start.md` и `check.md` вели probe прод-бокса по SSH-алиасу
+    и systemctl. Бокс удалён 30.11 — значит, первая же сессия на этой машине
+    читала «прод не отвечает» вместо «прод описан неверно», и агент тратил ход
+    на диагностику несуществующего сервера. Стартовая процедура — первое, что
+    читает агент, поэтому её нельзя оставлять вне области гейта.
+    """
+
+    def test_session_memos_are_scoped(self) -> None:
+        for rel in (".claude/commands/start.md", ".claude/commands/check.md"):
+            assert rel in gate.DEFAULT_SCOPE, f"{rel} вне области гейта живого контура"
+
+    def test_memos_carry_live_contour_traces(self) -> None:
+        """В обеих памятках остались следы живого контура."""
+        for rel in (".claude/commands/start.md", ".claude/commands/check.md"):
+            text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            assert not gate.check_required(rel, text), f"{rel}: потеряны следы живого контура"
+
+    def test_planted_dead_prod_in_start_makes_gate_red(self, tmp_path: Path) -> None:
+        """Подставленный в start.md кусок прод-бокса ловится гейтом."""
+        _copy_scope_to(tmp_path)
+        start = tmp_path / ".claude" / "commands" / "start.md"
+        start.write_text(
+            start.read_text(encoding="utf-8")
+            + "\nПроба: ssh sarafan 'systemctl is-active setka'\n",
+            encoding="utf-8",
+        )
+        assert gate.main(["--root", str(tmp_path)]) == 1
+
+
 class TestGateIsRegisteredAsAGate:
     """Гейт подключён к pre-commit: иначе он остаётся советом."""
 
