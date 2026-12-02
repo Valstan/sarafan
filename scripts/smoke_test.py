@@ -44,7 +44,23 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+#: Корень репозитория — в ``sys.path``.
+#:
+#: **Зачем.** Скрипт ставит боевую задачу прямо в Celery и для этого импортирует
+#: ``tasks.celery_app``. При запуске как ``python scripts\smoke_test.py`` в
+#: ``sys.path`` попадает только каталог ``scripts`` (каталог скрипта), а не
+#: корень репозитория, — и импорт падает с «No module named 'tasks'».
+#: Релизная процедура (``/reliz``, Шаг 7.5) вызывает скрипт именно так, то
+#: есть гейт деплоя не запускался вообще: шаг упирался в ошибку импорта и
+#: выглядел как «провал пайплайна» (замер 02.12 2026, релиз после слияния
+#: #1361–#1367). Остальные скрипты репозитория так и делают — см.
+#: ``scripts/local_status.py``.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 DEFAULT_REGION = "mi"
 DEFAULT_THEME = "novost"
