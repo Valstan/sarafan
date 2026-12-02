@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 import pytest
@@ -236,6 +237,49 @@ def test_summarize_empty_when_engine_fails(monkeypatch):
         rewriter, "_chat_call", lambda **kw: {"ok": False, "reason": "network_gate"}
     )
     assert daily_digest.summarize([{"text": TEXT}]) == []
+
+
+# ───────── пересказ вне петли (P253) ─────────
+
+
+@pytest.mark.asyncio
+async def test_digest_engine_call_runs_outside_event_loop(monkeypatch):
+    """Пересказ движком обязан идти **в потоке**, а не из корутины.
+
+    Движок MiniMax берёт слот вызова **синхронным** Redis
+    (``minimax_capacity.lease``), а звать его из корутины нельзя: сторож P253
+    отбивает такой вызов («синхронный Redis из корутины запрещён»). Живой отказ
+    02.12 22:05:57 — ``label=daily_digest``, ``reason=runtime``; сборник ушёл
+    на механический фолбэк (первое предложение источника) вместо пересказа
+    движком.
+
+    Проверка — не «сработал ли сторож», а **где** шёл вызов: в потоке петли
+    ``asyncio.get_running_loop()`` не поднимается, в потоке-воркере — падает.
+    """
+    seen = {}
+
+    def fake_chat(**kw):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            seen["in_event_loop"] = False
+        else:
+            seen["in_event_loop"] = True
+        return _ok_answer(
+            "Первый пересказ: в районе открыли новый клуб.",
+            "Второй пересказ: в школе начались занятия.",
+            "Третий пересказ: дорогу в посёлке переделали.",
+        )
+
+    monkeypatch.setattr(rewriter, "_chat_call", fake_chat)
+    posts = [{"lip": f"100_{index}", "owner_id": "100", "text": TEXT} for index in range(3)]
+
+    draft = await daily_digest.build_digest_from_posts(
+        posts, region_name="Малмыж", region_code="mi"
+    )
+
+    assert draft is not None
+    assert seen.get("in_event_loop") is False, "пересказ пошёл из корутины — P253 его отобьёт"
 
 
 # ───────── сборка ─────────

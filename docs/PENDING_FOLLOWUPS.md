@@ -73,6 +73,7 @@
 
 ## ⏳ В процессе
 
+- **P284** [⏳ Дневная сводка звала движок MiniMax из корутины — сторож P253 отбивал пересказ](pending/P284-svodka-zval-dvizhok-iz-korutiny.md) · `⏱ 2026-12-02 · snooze 0 · watch`
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P230** [🟡 MAX-канал рекламных заявок: карточка с фото и кнопкой ответа + нейросетевой судья](pending/P230-max-kanal-reklamnyh-zayavok.md) · `⏱ 2026-11-20 · snooze 0 · fresh`
 - **P225** [⏳ Пилот единого профиля жителя (#386): слой условий услуг + ассистент](pending/P225-pilot-386-usloviya-uslug-i-assistent.md) · `⏱ 2026-11-11 · snooze 0 · fresh`
