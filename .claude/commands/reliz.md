@@ -1,16 +1,32 @@
 ---
-description: Релиз SETKA на прод — PENDING (если нужно) → описательный commit + PR → SSH git pull → миграции (если есть) → restart → проверки.
+description: Релиз САРАФАН на боевой контур (локальная Windows-машина) — PENDING → commit + PR → merge → код → миграции → перезапуск задач планировщика → health → замер.
 argument-hint: [короткое описание релиза, опционально]
 allowed-tools: Read, Edit, Write, Bash, Glob, Grep, AskUserQuestion, mcp__ccd_session__mark_chapter
 ---
 
-# /reliz — релиз правок на прод SETKA
+# /reliz — релиз правок на боевой контур САРАФАН
 
-Ведёт через все шаги один за другим. На каждом значимом шаге останавливается и проверяет с пользователем. Прод-операции через SSH (см. `docs/REMOTE_ACCESS.md`).
+Ведёт через все шаги один за другим. На каждом значимом шаге останавливается и
+проверяет с пользователем.
+
+> **Боевой контур — локальная Windows-машина владельца.** Не VPS: боевой бокс
+> удалён 30.11, его технический домен больше не резолвится. «Прод» здесь —
+> машина владельца, а выкатка идёт **в локальную рабочую копию репозитория**
+> и перезапуском задач планировщика Windows. Правило «прод только по SSH»
+> ([`docs/REMOTE_ACCESS.md`](../../docs/REMOTE_ACCESS.md)) остаётся в силе для
+> **будущего** прода — здесь оно не применяется.
+
+**Порядок шагов (контракт, его держит гейт
+[`scripts/stand_canon_gate.py`](../../scripts/stand_canon_gate.py)):**
+
+> код → миграции → перезапуск → health → замер
+
+Каждый шаг — командой и с ожидаемым выводом. Шаг, ожидаемый вывод которого не
+совпал, — это стоп: дальше не идём.
+
+---
 
 ## Шаг 0. Pre-flight check
-
-Параллельно:
 
 ```bash
 git status --short --branch                 # что меняется
@@ -19,20 +35,33 @@ git log --oneline main..HEAD 2>/dev/null    # что в текущей ветк�
 git log --oneline -5                        # последние коммиты
 ```
 
-Если рабочее дерево чистое и нет несмердженых коммитов в feature-ветке — сказать «коммитить нечего», выйти.
+Если рабочее дерево чистое и нет несмердженых коммитов в feature-ветке — сказать
+«коммитить нечего», выйти.
+
+**Отдельно — рабочая копия на боевой машине.** Выкатка идёт в ту же папку, из
+которой запущены задачи планировщика. Если в этой папке идёт чужая работа —
+попросить владельца, где выкатывать; тянуть `main` поверх чужой ветки нельзя.
 
 ## Шаг 1. Качественные ворота
 
-Гейты безусловны (канон `AGENTS.md` §Автономия под гейтами) — без вопроса и без варианта «пропустить»:
+Гейты безусловны (канон `AGENTS.md` §Автономия под гейтами) — без вопроса и без
+варианта «пропустить»:
 
 ```bash
-.\venv\Scripts\python.exe -m pytest tests/ -q 2>&1 | tail -15
-pre-commit run --all-files 2>&1 | tail -30
+.\venv\Scripts\python.exe -m pytest tests/ -q --basetemp=temp\pytest_win
+pre-commit run --all-files
 ```
 
-(на Linux/worktree — `./venv/bin/python` соответственно).
+> На Windows pytest падает на финальной уборке временных каталогов
+> (`PermissionError: [WinError 5]` в `%TEMP%`) — **не тесты проекта, а pytest на
+> этой машине**. Обход: `--basetemp` внутри репозитория.
 
-Если что-то падает — стоп, показать вывод, спросить как поступить. **Не использовать** `--no-verify` / `pytest -k` для обхода без явного запроса пользователя.
+Если что-то падает — стоп, показать вывод, спросить как поступить. **Не
+использовать** `--no-verify` / `pytest -k` для обхода без явного запроса
+пользователя.
+
+**Счёт собранных тестов — тоже проверка.** «12 passed» вместо ~5300 — это не
+зелёный прогон, а не тот путь или сломанный сбор.
 
 ## Шаг 2. Подготовить описательный commit message + PENDING_FOLLOWUPS
 
@@ -58,9 +87,9 @@ Co-Authored-By: <агент и его фактическая версия> <nore
 
 ## Шаг 3. Commit + ветка
 
-**PR-only flow** — direct push в `main` запрещён ([ADR-0002](../../../brain_matrica/adr/0002-pr-only-flow-no-direct-push.md), [POSTULATES §VI](../../../brain_matrica/docs/POSTULATES.md)). Исключение — hot-fix аварии прода (см. ниже §Hot-fix).
+**PR-only flow** — direct push в `main` запрещён ([ADR-0002](../../../brain_matrica/adr/0002-pr-only-flow-no-direct-push.md), [POSTULUTES §VI](../../../brain_matrica/docs/POSTULUTES.md)). Исключение — hot-fix аварии (см. ниже §Hot-fix).
 
-Если сейчас на `main` — создать feature-ветку **до коммита**:
+Если сейчас на `main` — создать feature-ветку **до** коммита:
 
 ```bash
 # Slug — kebab-case, описательный. Префикс — по сути правки.
@@ -117,8 +146,10 @@ gh pr create --title "<short subject, под 70 символов>" --body-file <
 
 ## Test plan
 - [ ] pytest tests/ -q — N/N зелёных
-- [ ] pre-commit run --all-files (если правка кода)
+- [ ] pre-commit run --all-files
 - [ ] /check skill после merge
+
+Промт КАРМАНА #430 (релизная процедура и канон под живой контур).
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
@@ -147,132 +178,224 @@ Merge-стратегия по умолчанию `--squash` (для коротк
 
 Прод упал, нужно зафиксить в течение часа? Допустим direct push в `main` ([ADR-0002 §8](../../../brain_matrica/adr/0002-pr-only-flow-no-direct-push.md)), **но обязательный follow-up PR постфактум** с описанием инцидента (для audit trail). Спросить пользователя через `AskUserQuestion`: «Это hot-fix аварии прода? (иначе — через PR)».
 
-## Шаг 5. Прод-доступ
+## Шаг 5. Боевой контур: получить код
 
-Деплой не-схемных правок идёт без вопроса (канон). SSH-подтверждение — только если его требует фильтр инструмента на этой машине; это удобство, не гейт.
-
-## Шаг 6. Прод: pull кода
-
-```bash
-ssh sarafan "cd ~/SETKA && git fetch --all && git log --oneline HEAD..origin/main 2>&1 | head -10"
-```
-
-Показать пользователю diff. Если есть конфликты или нет fast-forward — стоп, разобраться вручную.
-
-Если всё чисто:
+**Это и есть выкатка.** VPS нет — код берётся из origin в локальную рабочую
+копию, из которой запущены задачи планировщика.
 
 ```bash
-ssh sarafan "cd ~/SETKA && git pull --ff-only origin main && git log --oneline -3"
+cd D:\valstan\REPO\sarafan
+git fetch origin
+git log --oneline HEAD..origin/main       # что приедет
+git checkout main
+git pull --ff-only origin main
+git log --oneline -3
 ```
 
-## Шаг 7. Миграции БД (если есть)
+**Ожидаемый вывод:** `git pull` — `Already up to date.` либо `Updating <old>..<new>` со
+списком файлов; `git log --oneline -3` — три свежих коммита, верхний из них
+коммит выкатки.
 
-Проверить, есть ли в pushed-коммитах новые SQL-миграции:
+⚠️ **Рабочее дерево должно быть чистым.** `git pull` поверх незакоммиченной
+правки переписывает файлы — а в этой папке запущены живые воркеры и веб.
+
+Если в выкатываемом коммите менялись зависимости:
 
 ```bash
-git diff --name-only HEAD~1 HEAD -- 'database/migrations/*.sql' 2>&1
-# или, если несколько коммитов:
-git log --since=<previous-prod-commit> --name-only --diff-filter=A -- 'database/migrations/*.sql'
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Если есть — для каждой:
-
-1. `Read` файл.
-2. `AskUserQuestion`: «Применить миграцию <NNN_file.sql> на прод?» с опциями «да / dry-run / отмена».
-3. При «да» — через `/sql migrate <file>` или эквивалентно:
-   ```bash
-   ssh sarafan 'sudo -u postgres psql -d setka -f ~/SETKA/database/migrations/<file>'
-   ```
-4. Зафиксировать факт применения в commit message следующего коммита (если ещё не указали).
-
-Если в pull притянулся `requirements.txt` — тогда:
+Если менялся `pyproject.toml` — переустановить пакет:
 
 ```bash
-ssh sarafan "cd ~/SETKA && source venv/bin/activate && pip install -r requirements.txt 2>&1 | tail -10"
+.\venv\Scripts\python.exe -m pip install -e .
 ```
 
-Если в pull притянулся `pyproject.toml` (`git diff --name-only HEAD~1 HEAD -- pyproject.toml`) — переустановить editable пакет:
+## Шаг 6. Миграции БД (если есть)
+
+**Раннер `scripts/migrate.py` на этой машине нерабочий:** он зовёт
+`sudo -u postgres psql -d setka` (Linux-стиль), а здесь база называется
+`sarafan` и лежит на 5433. Книжку `applied_migrations` ведём **вручную**.
+
+Проверить, есть ли неприменённые миграции:
 
 ```bash
-ssh sarafan "cd ~/SETKA && source venv/bin/activate && pip install -e . 2>&1 | tail -5"
+git diff --name-only HEAD~1 HEAD -- database/migrations
 ```
 
-Это регистрирует `setka` как editable-пакет в venv, чтобы `from modules.X import Y` работало из любой папки без `sys.path.insert`. Прод-systemd-сервисы используют `PYTHONPATH=~/SETKA`, ничего там менять не нужно.
+Появились `.sql` — применить их **в этом порядке** (по номеру файла):
 
-## Шаг 8. Restart сервисов
+```powershell
+$env:PGPASSWORD = "<пароль из config\local-stand.env>"; $env:PGCLIENTENCODING = "UTF8"
+& "C:\Program Files\PostgreSQL\17\bin\psql.exe" -h 127.0.0.1 -p 5433 -U setka `
+  -d sarafan -v ON_ERROR_STOP=1 -f database\migrations\NNN_имя.sql
+```
 
-Рестарт — без вопроса, по составу правки: `setka` (web/шаблоны/middleware), `setka-celery-worker` (tasks/modules), `setka-celery-beat` (расписание), `setka-vk-bot` (бот). Только тесты/доки — рестартов нет.
+**Ожидаемый вывод:** `psql` печатает `CREATE TABLE` / `INSERT 0 1` и т. п. и
+заканчивается без `ERROR`. Ошибка → миграция не применена (при `ON_ERROR_STOP=1`
+psql останавливается на первой ошибке), состояние может быть частичным.
+
+Затем — запись в журнал применённых миграций:
+
+```sql
+INSERT INTO applied_migrations (filename, sha256) VALUES
+  ('NNN_имя.sql', '<sha256 файла>')
+ON CONFLICT (filename) DO UPDATE
+  SET sha256 = EXCLUDED.sha256, applied_at = CURRENT_TIMESTAMP;
+```
+
+sha256 файла:
 
 ```bash
-ssh sarafan "sudo systemctl restart <services> && sleep 4 && systemctl is-active <services>"
+Get-FileHash database\migrations\NNN_имя.sql -Algorithm SHA256
 ```
 
-После рестарта **дождаться готовности web поллингом**, а не одиночным curl —
-на тонком VPS (1 ядро / 1.5 ГБ) при рестарте нескольких сервисов uvicorn
-встаёт >5с, и одиночный `curl` ловит `000` — ложный фейл деплоя. Если рестартили `setka` (web):
+**Ожидаемый вывод:** `Algorithm  Hash` и 64 hex-символа; в `psql` — `INSERT 0 1`.
+
+Готовый пример с sha256 и командами отката — §4
+[`docs/regions/mari-el-batch1-inventory.md`](../../docs/regions/mari-el-batch1-inventory.md).
+
+⚠️ **Миграции с данными — только по слову владельца** (гейт #025). Перед
+применением: `AskUserQuestion` «Применить миграцию <файл> на боевой базе?» с
+опциями «да / dry-run / отмена».
+
+## Шаг 7. Перезапуск задач планировщика
+
+Юнитов на этой машине нет — есть **задачи планировщика Windows**:
+
+| Задача | Что поднимает |
+|---|---|
+| `setka` | веб (uvicorn на `127.0.0.1:8000`) |
+| `setka-celery-worker` | воркер очереди `celery` |
+| `setka-celery-worker-wave` | воркер очередей `wave,digest` |
+| `setka-celery-beat` | beat (расписание) |
+| `setka-vk-bot` | демон VK-бота |
+| `setka-radar-intake` | приём радара |
+
+Перезапускать **только те, что затронуты правкой**: код/шаблоны → `setka`;
+tasks/modules → воркеры; расписание → `setka-celery-beat`; бот → `setka-vk-bot`.
+Только тесты/доки — перезапусков нет.
+
+> ⚠️ **`Stop-ScheduledTask` + `Start-ScheduledTask` НЕ перезапускают юнит — они
+> его размножают.** Задача поднимает цепочку wscript → cmd → powershell →
+> python; остановка задачи снимает только верхушку, а python-потомок переживает
+> её и остаётся сиротой. Следующий старт поднимает **второй** экземпляр рядом
+> (замер 26.11: на веб накопилось 11 экземпляров — P255).
+>
+> Правильный порядок — **снять задачу → снять процессы → поднять задачу**.
+> Это делает [`infra/windows/stop-unit.ps1`](../../infra/windows/stop-unit.ps1):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka -Start
+```
+
+**Ожидаемый вывод:** `[setka] задача остановлена` → `[setka] снято процессов: N` →
+`[setka] задача запущена, жду процессы…` → `[setka] живой pid=… start=…`.
+Скрипт падает с ненулевым кодом, если процессы не снялись или не поднялись.
+
+Сухой прогон (что будет снято — ничего не трогая):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka -WhatIfOnly
+```
+
+⚠️ **Шаг «снять процессы» гасит процессы боевого контура**: публикация стоит на
+паузе, пока юнит не поднят снова. Это боевой контур, а не локальный стенд.
+
+⚠️ **Жёсткая остановка оставляет задачи в `unacked`.** Убитый воркер не
+подтверждает задачу, и сообщение пропадает из очереди, оставаясь в хеше
+`unacked`; вернёт его компоновщик — но по таймауту видимости (P256). Возврат —
+[`scripts/restore_unacked.py`](../../scripts/restore_unacked.py) (по умолчанию
+сухой прогон, запись — с `--apply`).
+
+## Шаг 7.5. Smoke-прогон пайплайна (dry-run)
+
+За один шаг убедиться, что пайплайн **живой** (токены валидны, VK отвечает,
+разбор → фильтр → сборка сводки проходят), **ничего не публикуя**: скрипт
+ставит `parse_and_publish_theme(dry_run=True)` прямо в Celery и опрашивает
+результат.
+
+Пропускать, если деплой был **без рестарта worker/beat** (только доки,
+статика, тесты) — тогда пайплайн не затронут. Рестартили worker/beat —
+прогонять:
+
+```powershell
+$env:SETKA_ENV_FILES = "D:\valstan\REPO\sarafan\config\local-stand.env"
+.\venv\Scripts\python.exe scripts\smoke_test.py --region mi --theme novost
+```
+
+> ⚠️ **`SETKA_ENV_FILES` обязателен.** Без него процесс стартует с пустым
+> окружением: `DATABASE_URL` и `REDIS_URL` теряются, а `bootstrap_secrets`
+> пишет «локальная копия env потеряна … восстановление из vault невозможно».
+> На боевом контуре этот файл читает сам процесс (переменная окружения), а
+> из обычной консоли её нет — это шаг Windows вместо `EnvironmentFile=` из
+> systemd.
+
+**Ожидаемый вывод:** `[smoke] dry-run пайплайна region=mi theme=novost` →
+`[smoke] задача поставлена: task_id=…` → `[smoke] OK` с `posts_parsed=…`,
+`would_publish=…`. Exit 0 — пайплайн жив. Exit 1 — провал (показать вывод и
+разбираться). Exit 2 — ошибка постановки задачи. Exit 3 — **не доказано**:
+diagnostics-задача ещё стоит в очереди (очередь глубже таймаута), но воркер
+жив и задачи выполняет. Это **не провал деплоя и не пройденная проверка**:
+читать строку `[smoke] НЕ ДОКАЗАНО…` — если там «воркер выполнил N задач
+`parse_and_publish_theme`», шов пайплайна отработал на этом же коде, и деплой
+можно принимать; если «ни одной `parse_and_publish_theme`» — шов не
+подтверждён, смотреть живые волны глазами.
+
+Эталон по умолчанию — `mi`/`novost` (регион с активным пулом); другой —
+`--region <code> --theme <theme>`.
+
+## Шаг 8. Health
 
 ```bash
-ssh sarafan "cd ~/SETKA && ./venv/bin/python scripts/wait_for_health.py --timeout 90 --interval 3"
+.\venv\Scripts\python.exe scripts\wait_for_health.py --url http://127.0.0.1:8000/api/health/full --timeout 90 --interval 3
 ```
 
-Exit 0 — web поднялся (health 200). Exit 1 — не поднялся за 90с: **тогда**
-смотреть журнал (Шаг 9 / откат Шаг 10), а не рестартить вслепую.
+**Ожидаемый вывод:** `health OK: 200 за N попыт., X.Xs (http://127.0.0.1:8000/api/health/full)`.
 
-## Шаг 8.5. Smoke-test пайплайна (dry-run)
+Или напрямую:
 
-После рестарта — за один шаг проверить, что пайплайн **живой** (токены валидны, VK
-отвечает, парсинг → фильтр → сборка дайджеста проходят), **ничего не публикуя**.
-Использует `scripts/smoke_test.py` поверх seam'а `parse_and_publish_theme(dry_run=True)`
-(PR #122): ставит diagnostics-задачу эталонного региона и опрашивает по `task_id`.
+```powershell
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/full -UseBasicParsing -TimeoutSec 30).StatusCode
+```
 
-Пропускать, если деплой был **без рестарта worker/beat** (только docs / web-статика /
-тесты) — тогда пайплайн не затронут. Рестартили worker/beat — прогонять без вопроса:
+**Ожидаемый вывод:** `200`, а в теле JSON — `"status":"healthy"` и
+`"database":{"status":"healthy"}`.
+
+Таймаут (exit 1) — веб не поднялся: смотреть журнал (Шаг 9 / откат), а не
+перезапускать вслепую.
+
+## Шаг 9. Замер: очереди и расход движка
 
 ```bash
-ssh sarafan "set -a; . <(sudo -n cat /etc/setka/setka.env); set +a; cd ~/SETKA && ./venv/bin/python scripts/smoke_test.py --region mi --theme novost"
+.\venv\Scripts\python.exe scripts\local_status.py
 ```
 
-⚠️ **Env-файл обязателен (проверено 28.10).** Голый `./venv/bin/python scripts/smoke_test.py`
-из ssh-шелла env приложения не видит: `REDIS_URL` берётся по дефолту, задача публикуется не в
-тот брокер, и скрипт честно висит в `PENDING` до таймаута, печатая предупреждение «не подхватил
-env приложения». Прогон с sourc'ом env-файла (он `600 root:root`, поэтому через `sudo -n cat`
-в подстановку процесса — значения при этом не печатаются) проходит за секунды.
-
-Exit 0 — пайплайн жив (в stderr: `posts_parsed=…, would_publish=…`). Exit 1 — провал
-(не спарсилось постов / `success=False` / воркер ответил и **не выполнил ни одной**
-задачи): **показать вывод, разобраться** — частые причины: все READ-токены в cooldown,
-VK error на токене, пустой пул региона. Exit 2 — сетевая ошибка/нет `task_id`
-(API не поднялся после рестарта → к Шагу 9 откат). Exit 3 — **не доказано**:
-diagnostics-задача ещё стоит в очереди (очередь глубже таймаута), но воркер жив и
-выполнял работу. Это **не провал деплоя и не пройденная проверка**: читаем строку
-`[smoke] НЕ ДОКАЗАНО…` — если там «воркер выполнил N задач `parse_and_publish_theme`»,
-шов пайплайна отработал на этом же коде, и деплой можно принимать; если «ни одной
-`parse_and_publish_theme`» — шов не подтверждён, смотрим Шаг 9 и живые волны глазами.
-Раньше этот случай красил гейт красным на исправном проде (21.10: очередь ~80 волн,
-smoke не дождался ни за 180 с, ни за 900 с при health 200 и живых публикациях).
-Эталон по умолчанию — `mi`/`novost` (флагман с активным пулом); при желании задать
-другой регион/тему `--region <code> --theme <theme>` или ослабить порог `--min-posts 0`.
-
-## Шаг 9. Проверки
-
-Параллельно:
+**Ожидаемый вывод** — блок «СОСТОЯНИЕ САРАФАНА»: память машины, длины очередей
+(`celery`, `wave`, `digest`, `agent`, …), волны в работе, посты без вердикта,
+публикации за 24 ч и за 2 ч, кандидаты групп, конвейер сайтов, пул движка
+MiniMax и ошибки в хвосте логов воркеров.
 
 ```bash
-# Поллер (Шаг 8) уже дождался 200; этот вызов вернётся сразу, если web жив.
-ssh sarafan "cd ~/SETKA && ./venv/bin/python scripts/wait_for_health.py --timeout 30 --interval 3"
-
-ssh sarafan "systemctl is-active setka setka-celery-worker setka-celery-beat setka-vk-bot"
-
-ssh sarafan "journalctl -u setka -u setka-celery-worker -u setka-celery-beat --since '2 minutes ago' --no-pager 2>&1 | grep -iE 'error|critical|exception' | tail -10"
-
-ssh sarafan "tail -50 ~/SETKA/logs/uvicorn_production.log 2>&1 | grep -iE 'error|critical|exception|traceback' | tail -5"
-
-# Демон бота пишет в файл, а не в journal: падение на ImportError видно только здесь
-ssh sarafan "test -f ~/SETKA/logs/vk-bot.log && tail -50 ~/SETKA/logs/vk-bot.log | grep -iE 'error|critical|exception|traceback' | tail -5 || echo 'vk-bot.log: MISSING'"
+.\venv\Scripts\python.exe scripts\minimax_renew_check.py
 ```
 
+**Ожидаемый вывод** — «АККАУНТ В РАБОТЕ» (пул и его состояние), «ВХОД
+(access-токен)» (срок и состояние сессии CLI), «РАСХОД (окно 24 ч)» (вызовы,
+успешные, отказы по причинам) и вердикт одним из: `продление сработало`,
+`Карман отклонил продление`, `вход не продлили`, `не проверено`.
 
-## Шаг 9.5. Зеркало секретов в комнату КАРМАНа (P038)
+Если перезапускались воркеры — сверить, что в логах нет свежих ошибок:
+
+```powershell
+Get-Content logs\setka-worker.err.log -Tail 50 | Select-String -Pattern 'ERROR|CRITICAL|Traceback'
+Get-Content logs\setka-wave-worker.err.log -Tail 50 | Select-String -Pattern 'ERROR|CRITICAL|Traceback'
+```
+
+**Ожидаемый вывод:** пусто (ни одной строки с ошибкой). Непусто — разбираться
+до закрытия сессии.
+
+## Шаг 9.5. Зеркало секретов в комнату КАРМАНА (P038)
 
 Только если этот релиз **выпускал или ротировал секрет** (VK-токены, COMM-ключи,
 секреты ESA-клиентов, гранты): тем же ходом положить копию в свою комнату
@@ -287,18 +410,18 @@ bulk-upsert'ом — иначе зеркало отстаёт молча, а в�
 ## Шаг 10. Финальный отчёт
 
 - Что коммитнули (`git log -1 --stat`)
-- Что задеплоено (на проде новый коммит `<hash> <subject>`)
+- Что выкачено (на боевом контуре новый коммит `<hash> <subject>`)
 - Какие миграции применены (если были)
-- Какие сервисы перезапущены
-- Результат smoke-test (Шаг 8.5), если прогоняли
-- Результаты health-проверок
+- Какие задачи перезапущены
+- Результаты health-проверок и замеров (Шаги 8–9)
 - Если в `PENDING_FOLLOWUPS.md` остались хвосты — напомнить какие
 
 ## Если что-то упало
 
 - **Тесты упали** → стоп до коммита, разобраться. **Никогда не** обходить через `--no-verify`.
 - **psql упал на миграции** → откатить если можно (`BEGIN; ... ROLLBACK;` либо обратная миграция). Зафиксировать в `PENDING_FOLLOWUPS.md` как 🔴.
-- **Сервис не запускается после restart** → `journalctl -u <service> -n 100 --no-pager`. Чаще всего — синтакс/импорт ошибка от свежего коммита. Откатить prod-репо: `ssh sarafan "cd ~/SETKA && git reset --hard <prev-hash>"` + restart. **Только с явным «да» пользователя через AskUserQuestion.**
+- **Задача не поднялась после рестарта** → `logs\setka-<юнит>.err.log` и `logs\setka-web-supervisor.log`. Чаще всего — синтаксис/импорт ошибка от свежего коммита. Откатить код на предыдущий коммит (`git checkout <prev-sha>` + перезапуск) — **только с явным «да» пользователя через AskUserQuestion**.
 - **`/api/health/full` отвечает 500** → тоже самое: журнал, откат.
+- **Воркер поднялся, но код старый** → задача поднята до `git pull`. Перезапустить задачу ещё раз.
 
-Никогда не оставляй прод в сломанном виде. Если не можешь починить за 5 минут — спроси «откатываемся?», и при «да» выполни откат.
+Никогда не оставляй боевой контур в сломанном виде. Если не можешь починить за 5 минут — спроси «откатываемся?», и при «да» выполни откат.

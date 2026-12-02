@@ -41,8 +41,8 @@
 | [`docs/adr/`](docs/adr/) | Architectural Decision Records — «почему именно так» (см. [ADR-0001](docs/adr/0001-archive-dev-history.md) про минимализм AI-docs 2026). |
 | [`docs/PENDING_FOLLOWUPS.md`](docs/PENDING_FOLLOWUPS.md) | Открытые задачи и техдолги с приоритетами 🔴⏳🟡🟢. |
 | [`docs/ROUTINES.md`](docs/ROUTINES.md) | Канон регулярных забот: каденсы час/день/неделя/месяц, автомат (beat) vs человек (TICKLER 🔁). |
-| [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Прод-доступ — **только SSH** через `sarafan` (бокс удалён 26.11, процедура выкатки на стенд ещё не переписана — P252); никаких MCP/remote-exec инструментов агента. |
-| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Эксплуатация, systemd, логи, troubleshooting. |
+| [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Прод-доступ — **только SSH** через `sarafan` (правило для **будущего** прода: боевого VPS сейчас нет, бокс удалён 30.11 — выкатка идёт на локальную машину по [`/reliz`](.claude/commands/reliz.md)); никаких MCP/remote-exec инструментов агента. |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Эксплуатация боевого контура: задачи планировщика, порты 5433 / 6379 / 8000, логи в `logs/`, миграции, troubleshooting. |
 | [`docs/TESTING.md`](docs/TESTING.md) | pytest, фикстуры, как гонять тесты. |
 | [`docs/paths.md`](docs/paths.md) | Карта файлов и API endpoints. |
 
@@ -134,7 +134,7 @@ python ../brain_matrica/.claude/scripts/brain_find.py "слова симптом
    - **`--auto` недоступен** — в настройках репозитория `allow_auto_merge: false`, поэтому «сервер сам вольёт по позеленению» не работает; ждать и мержить приходится самому.
 
    Красная обязательная проверка — это гейт, работающий как задумано. Если она красна не из-за твоих правок (например, гейт нашёл живой секрет в истории), merge блокируется **всей** работе до устранения причины — так и должно быть, это не повод обходить.
-5. **Релиз на прод** — релизная процедура ([`.claude/commands/reliz.md`](.claude/commands/reliz.md)), обязательная последовательность для любого агента: обновление `PENDING_FOLLOWUPS.md` (если есть новые техдолги) → commit с описательным сообщением → push на feature-ветку → `gh pr create` с полным описанием → review → merge → SSH `git pull` → миграции (если есть) → `systemctl restart` → curl health. Один шаг = один диалог.
+5. **Релиз на прод** — релизная процедура ([`.claude/commands/reliz.md`](.claude/commands/reliz.md)), обязательная последовательность для любого агента: обновление `PENDING_FOLLOWUPS.md` (если есть новые техдолги) → commit с описательным сообщением → push на feature-ветку → `gh pr create` с полным описанием → review → merge → **код** (`git pull` в рабочую копию боевой машины) → **миграции** (вручную, `psql -f` + журнал `applied_migrations`) → **перезапуск** задач планировщика (`stop-unit.ps1`) → **health** (`127.0.0.1:8000/api/health/full`) → **замер** (`local_status.py`, `minimax_renew_check.py`). Один шаг = один диалог.
 6. **Закрытие сессии** — процедура закрытия ([`.claude/commands/close_session.md`](.claude/commands/close_session.md)), **единственный** признанный способ закрыть сессию. Коммитит и пушит **всю** работу (код + доки) на GitHub через PR, обновляет `SESSION_HANDOFF.md` + `PENDING_FOLLOWUPS.md`, проверяет sync-гейт (`scripts/git_sync_check.sh --gate`) — сессия не считается закрытой, пока всё не на `origin`. Деплой — отдельно, релизной процедурой.
 
 ---
@@ -187,7 +187,7 @@ Brain-мандат [#027](../brain_matrica/cross-project-ideas/ideas/027-gate-re
 |---|---|---|
 | Правки файлов, ветки, коммиты | **авто** | — |
 | Push feature-ветки, `gh pr create`, **`gh pr merge --squash`** | **авто** | `pre-commit run --all-files` (black/isort/flake8) + `pytest tests/ -q` + CI зелёные |
-| Деплой не-схемных правок (`git pull` + `systemctl restart` + health-curl) | **авто под гейтом** | smoke-прогон пайплайна (`scripts/smoke_test.py --region <r> --theme <t>`, dry-run поверх `parse_and_publish_theme`; подробности — Шаг 8.5 памятки [`reliz`](.claude/commands/reliz.md)) + health 200; деплои **сериализованы** (не внахлёст) |
+| Деплой не-схемных правок (`git pull` в боевой рабочую копию + перезапуск задач планировщика `stop-unit.ps1` + health-curl) | **авто под гейтом** | smoke-прогон пайплайна (`scripts/smoke_test.py --region <r> --theme <t>`, dry-run поверх `parse_and_publish_theme`; подробности — Шаг 7.5 памятки [`reliz`](.claude/commands/reliz.md)) + health 200; деплои **сериализованы** (не внахлёст) |
 | **Миграции на проде с данными, `ALTER`/`DROP`/`DELETE`/`UPDATE`, ротация токенов, необратимые trigger'ы** | **подтверждать в том же ходе** | **эту черту не пересекаем — гейт остаётся человеческим** ([#025](../brain_matrica/cross-project-ideas/ideas/025-destructive-prod-confirm-same-turn.md)): спросить пользователя и дождаться явного «да» **до** операции, в том же ходе |
 
 **Запрещено безусловно** (Claude Code выражает это машинно через `permissions.deny`, который побеждает всё; агент без такого механизма держит тот же запрет поведенчески — сила запрета одинакова): `git push --force`, `git push origin main/master` (только через PR, [ADR-0002](../brain_matrica/adr/0002-pr-only-flow-no-direct-push.md)), `git reset --hard`, `rm -rf`.
@@ -430,7 +430,7 @@ Brain-мандат [#027](../brain_matrica/cross-project-ideas/ideas/027-gate-re
   проверку («там убрано, написано же»). **Правило: «убрано / отозвано / удалено» пишется в доку
   только после независимого перечитывания предмета.** Успех команды доказывает, что команда
   отработала, а не что предмет пришёл в описанное состояние.
-- Любая destructive операция на проде (`ALTER`, `DROP`, `DELETE`, `UPDATE`, `systemctl stop`, `rm`, ротация токенов) — только после явного подтверждения пользователя **в том же ходе**. Это человеческий гейт #025, который **остаётся** даже под автономией #027 (см. [«Автономия под гейтами»](#автономия-под-гейтами-027)).
+- Любая destructive операция на проде (`ALTER`, `DROP`, `DELETE`, `UPDATE`, остановка юнита/задачи планировщика, `rm`, ротация токенов) — только после явного подтверждения пользователя **в том же ходе**. Это человеческий гейт #025, который **остаётся** даже под автономией #027 (см. [«Автономия под гейтами»](#автономия-под-гейтами-027)).
 
 ### Ссылки на сообщества — числом внутрь, именем наружу
 
@@ -521,7 +521,7 @@ Brain-мандат [#027](../brain_matrica/cross-project-ideas/ideas/027-gate-re
 - Worktree: `.claude/worktrees/<имя>` на отдельной ветке (см. [«Git и совместная работа нескольких агентов»](#git-и-совместная-работа-нескольких-агентов)).
 - Python: `py -3.11` локально для тестов (preferred), `py -3.12` тоже OK (=прод). `scripts/setup-dev.ps1` сам выбирает 3.11 → 3.12 → дефолтный `py`. venv в корне worktree.
 - Запуск тестов: `.\venv\Scripts\python.exe -m pytest tests/ -q` (или через активированный venv).
-- **`main.py` локально** — логи идут в stderr через `logging.basicConfig` (LOG_LEVEL env, дефолт `INFO`). На проде systemd редиректит stdout/stderr в `~/SETKA/logs/uvicorn_production.log`. Полный запуск всё равно требует Postgres + Redis локально; обычно достаточно тестов.
+- **`main.py` локально** — логи идут в stderr через `logging.basicConfig` (LOG_LEVEL env, дефолт `INFO`). На боевом контуре стендер задач планировщика пишут stdout/stderr в `logs/` (`setka-web.log` и `setka-web.err.log`). Полный запуск всё равно требует Postgres + Redis локально; обычно достаточно тестов.
 - **PostgreSQL локальный** (машина владельца, 17.5): `postgresql://setka:<пароль>@127.0.0.1:5432/setka` — пароль в `%USERPROFILE%\pg-local-credentials.json` (значений в репо нет); подробности — `brain_matrica/docs/machines/COMPUTER.md`. Не прод и не замена прод-БД — только разработка и смоук (recommend brain 2026-10-12).
 
 ---
@@ -550,31 +550,35 @@ Co-Authored-By: <агент и версия> <noreply@...>
 
 ## Полезные ad-hoc команды
 
-```bash
-# health прода
-ssh sarafan "curl -s http://127.0.0.1:8000/api/health/full"
+Боевой контур — **локальная Windows-машина владельца** (бокс удалён 30.11, SSH
+к нему не работает). Команды ниже — для текущего контура; порядок выкатки —
+[`/reliz`](.claude/commands/reliz.md).
 
-# статус сервисов
-ssh sarafan "systemctl status setka setka-celery-worker setka-celery-beat setka-vk-bot --no-pager | head -50"
+```powershell
+# health боевого контура
+(Invoke-WebRequest http://127.0.0.1:8000/api/health/full -UseBasicParsing).StatusCode
 
-# свежий лог worker
-ssh sarafan "tail -100 ~/SETKA/logs/celery-worker.log"
+# состояние задач планировщика
+Get-ScheduledTask -TaskName "setka*" | Select-Object TaskName, State
 
-# какие регионы публиковали в текущем часу (Redis cooldown)
-ssh sarafan "redis-cli --scan --pattern 'setka:digest_last_published:*' | sort"
+# срез состояния одной пробой: очереди, бэклоги, публикации, пул движка, ошибки
+.\venv\Scripts\python.exe scripts\local_status.py
 
-# pg_dump прод-БД (на ssh-host, дальше scp)
-ssh sarafan "sudo -u postgres pg_dump -Fc setka > /tmp/setka-$(date +%Y%m%d).dump"
+# свежий лог worker (celery пишет в stderr)
+Get-Content logs\setka-worker.err.log -Tail 100
+
+# дамп боевой БД (бэкап по расписанию — задача sarafan-db-backup, 03:00)
+Get-ChildItem "$env:LOCALAPPDATA\sarafan-backups" | Sort-Object LastWriteTime -Descending | Select-Object -First 3 Name, Length
 ```
 
 ---
 
 ## Когда что-то идёт не так
 
-- **Прод 502 / health не отвечает** → `ssh sarafan "journalctl -u setka -n 100 --no-pager"`. Чаще всего — `setka.service` упал, нужен `systemctl restart`.
-- **Сводки не выходят** → проверить по памятке [`celery`](.claude/commands/celery.md): жив ли beat, нет ли регионов на cooldown, нет ли ошибок в `celery-worker.log`.
+- **Health не отвечает** → `Get-ScheduledTask -TaskName setka` (состояние), затем `Get-Content logs\setka-web.err.log -Tail 100` и `logs\setka-web-supervisor.log`. Порт может держать живой процесс, который не отвечает (P255) — сначала смотри порт, потом health.
+- **Сводки не выходят** → проверить по памятке [`celery`](.claude/commands/celery.md): жив ли beat, нет ли регионов на cooldown, нет ли ошибок в `logs\setka-worker.err.log`.
 - **`pytest` падает локально** → проверить, что worktree свежий (`git pull origin <ветка>`), venv обновлён (`pip install -r requirements.txt`), есть `pytest pytest-asyncio`.
-- **Миграция не применилась** → SQL-файлы в `database/migrations/*.sql`, применяются вручную через `ssh sarafan 'sudo -u postgres psql -d setka -f ~/SETKA/database/migrations/NNN_*.sql'`. Памятка [`sql`](.claude/commands/sql.md) это умеет.
+- **Миграция не применилась** → SQL-файлы в `database/migrations/*.sql`, применяются вручную через `psql -f` (раннер `scripts/migrate.py` здесь нерабочий — он Linux-стильный и зовёт базу `setka`, а база тут `sarafan` на 5433). Порядок и журнал `applied_migrations` — в [`OPERATIONS.md`](docs/OPERATIONS.md) §5.
 
 ---
 
