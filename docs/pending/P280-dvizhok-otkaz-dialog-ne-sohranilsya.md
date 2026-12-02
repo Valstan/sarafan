@@ -81,3 +81,44 @@ detail: "Conversation history could not be safely updated. Please retry."
 - [P277](P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) — ёмкость движка: этот класс отказов остался после починки слотов.
 - [P239](P239-minimax-cli-pamyat-i-platnyj-dipisk.md) — когда отказ по ёмкости платить не надо.
 - `modules/minimax_engine.py` (`_classify_failure`, ветка повтора в `run_classification`), `modules/minimax_watchdog.py`.
+
+## Состояние на 2026-12-02 — правка реализована (ждёт merge)
+
+Заказ владельца 02.12 21:42: «не платить, лечить повтором». Реализовано:
+
+1. **Отдельный класс отказа.** `_HISTORY_MARKERS` + `_is_history_failure()`;
+   `_classify_failure()` отдаёт `conversation_history` вместо общего
+   `engine_failed`. Признак — текст детали «Conversation history could not be
+   safely updated. Please retry.»
+2. **Один повтор со сбросом состояния CLI.** Ветка повтора в
+   `run_classification` — ровно та же, что при сбое по памяти: сброс состояния
+   и ещё одна попытка. Отказ узнаётся и по `payload.error.message`, и по
+   `stderr`.
+3. **Потолок жизни слота пересчитан под две попытки.** `slot_ttl_seconds()`
+   получил параметр `attempts` и считает пол от `попытки × (потолок вызова +
+   60) + запас`; движок берёт слот с `attempts=2` и потолком **этого** вызова.
+   Прежний `ttl_seconds=int(limit) + 120` был и ниже расчётного пола, и
+   рассчитан на одну попытку — то есть на повторе слот протухал бы, и в это
+   окно влез бы ещё один вызов (та самая неразобранность, что и в P277).
+4. **За такой отказ не платим.** `SELF_HEALED_REASONS` в движке; в
+   `modules/classifier/headless.py` такой отказ пропускает платный DeepSeek
+   (чанк без вердикта ждёт следующего среза).
+
+Тесты: `tests/test_classifier/test_minimax_conversation_history.py` (7 шт. —
+класс, повтор со сбросом, «повтор не помог», stderr-вариант, TTL под две
+попытки, TTL от потолка этого вызова), плюс по одному в
+`test_minimax_capacity.py` (TTL слота под две попытки) и
+`test_paid_fallback_policy.py` (не платим за чинимый движком отказ).
+
+**Осталось:** merge (PR #1375; GitHub Actions в инциденте `major_outage` с
+02.12) и живая проверка — число отказов `conversation_history` в
+`logs/minimax_usage.jsonl` и платных вызовов DeepSeek должно идти к нулю.
+
+## Соседний класс, который остался неразобранным
+
+Тот же `engine_failed`, но с **пустой** деталью (15:39:54 — 243 764 мс, 15:56:05
+— 205 140 мс, 17:33:02 — 188 218 мс): в журнале есть `outputTokens` и
+`cacheReadTokens`, то есть модель отработала, а CLI упал уже после. Возможно,
+это тот же «диалог не сохранился», только без текста детали — но по журналу
+не отличить, и повтор по такой детали не срабатывает. Разбор — после merge
+P280, по свежим отказам с пустой деталью.
