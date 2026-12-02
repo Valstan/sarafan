@@ -31,6 +31,7 @@ PR #752). 87 % отобранного материала умирает не п�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -558,7 +559,22 @@ async def build_digest_from_posts(
         )
         return None
 
-    summaries = summarize(posts, region=region_name)
+    # ⚠️ **Движок — синхронный, и он уходит в поток.**
+    #
+    # Движок MiniMax берёт слот вызова **синхронным** Redis
+    # (``minimax_capacity.lease``), а сторож P253 запрещает такой вызов из
+    # корутины: connect с ретраями держал бы поток петли, и всё остальное
+    # задание встало бы следом.
+    #
+    # Живой отказ 02.12 22:05:57 — ``label=daily_digest``, ``reason=runtime``
+    # («синхронный Redis из корутины запрещён»), и сборник молча ушёл на
+    # механический фолбэк (первое предложение источника) вместо пересказа
+    # движком — в журнале это выглядело как «движок не ответил», а не как
+    # «вызов шёл из петли».
+    #
+    # Тот же приём, что в ``tasks/celery_app.py`` и
+    # ``modules/discovery/ai_categorizer.py``.
+    summaries = await asyncio.to_thread(summarize, posts, region=region_name)
     if len(summaries) != len(posts):
         summaries = [fallback_item(p["text"]) for p in posts]
 
