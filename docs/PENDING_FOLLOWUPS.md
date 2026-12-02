@@ -67,6 +67,7 @@
 ## 🔴 Блокеры
 
 
+- **P287** [🔴 Прибор ночного среза не читал журнал публикаций — своя петля вместо общей, отказ глотался](pending/P287-pribor-nochnogo-sreza-ne-chital-zhurnal-publikaciy.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P286** [🔴 Раздел КАРМАНА `SARAFAN` не читается — нет токена раздела, задания владельца мы не видим](pending/P286-razdel-karmana-sarafan-ne-chitaetsya.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P285** [🔴 Ночная полоса Мозга держит ~5 ГБ памяти боевой машины ровно в час наших волн](pending/P285-nochnaya-pola-mozga-est-pamyat-boevoy-mashiny.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P273** [🔴 Слот вечерней волны считается по «succeeded» за 10 минут — гейт красный на ночи, где волны отработали](pending/P273-slot-volny-schitaetsya-po-uspehu-za-10-minut.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
