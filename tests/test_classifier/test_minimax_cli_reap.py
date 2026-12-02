@@ -137,7 +137,7 @@ def test_reaper_runs_even_when_slot_refuses(monkeypatch, tmp_path: Path) -> None
         reaped.append(1)
         return {"found": 0, "candidates": [], "killed": [], "errors": []}
 
-    monkeypatch.setattr(mx.minimax_cli_reap, "reap_orphan_cli", _reap)
+    monkeypatch.setattr(mx.minimax_cli_reap, "reap_orphan_cli_platform", _reap)
     monkeypatch.setattr(
         mx.minimax_capacity,
         "lease",

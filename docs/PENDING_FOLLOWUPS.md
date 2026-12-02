@@ -138,7 +138,6 @@
 - **P255** [🟡 Веб стенда: шторм экземпляров остановлен — остался только чужой шаг](pending/P255-veb-stenda-lezhit-supervizor-plodit-ekzemplyary.md) · `⏱ 2026-11-26 · snooze 0 · parked — расконсервировать на штатном рестарте юнита setka`
 - **P254** [🟡 Проба состояния стенда читает не те логи — «0 ошибок» в отчёте пустое](pending/P254-proba-stenda-chitaet-ne-te-logi.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
 - **P252** [🟡 Релизная процедура и часть канона описывают прод, которого больше нет](pending/P252-reliznaya-protsedura-i-kanon-opisyvayut-prod-kotorogo-net.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
-- **P250** [🟡 Сбор осиротевших CLI на Windows не работает — `minimax_cli_reap.py` Linux-only](pending/P250-sbor-osirotevshih-cli-ne-rabotaet-na-windows.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
 - **P251** [🟡 Локальный стенд не собирается из репозитория — env-файл под gitignore](pending/P251-lokalnyj-stend-ne-sbiraetsya-iz-repo.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
 - **P248** [🟡 Резервный публикатор мёртв: `VK_TOKEN_VALSTAN` отдаёт `invalid access_token`](pending/P248-rezervnyj-publikator-mertv-vk-token-valstan.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
 - **P247** [🟡 Домены `www.*` отдают 502 — в nginx нет `server_name` с `www.`](pending/P247-www-domeny-502-net-server-name.md) · `⏱ 2026-11-26 · snooze 0 · fresh`
