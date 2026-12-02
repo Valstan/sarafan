@@ -124,6 +124,8 @@
 
 ## 🟡 Техдолги
 
+- **P280** [🟡 Движок MiniMax: отказ «диалог не сохранился» — CLI просит повторить, а чанк уходит в платный DeepSeek](pending/P280-dvizhok-otkaz-dialog-ne-sohranilsya.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
+- **P279** [🟡 Комментарии к постам: community-токен не умеет wall.get — каждый чек сперва падает с кодом 27](pending/P279-community-token-ne-umeet-wall-get.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P278** [🟡 Тест ротации токенов зависит от живого Redis: падает от порядка кандидатов, а не от кода](pending/P278-test-rotacii-tokena-zavisit-ot-zhivogo-redis.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P277** [🔴 Ёмкость движка MiniMax: слот был один, а воркер волн работает в два потока — отказы уходили в платный DeepSeek](pending/P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
