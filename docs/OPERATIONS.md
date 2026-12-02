@@ -42,7 +42,8 @@ Get-ScheduledTask -TaskName "setka*" | Select-Object TaskName, State
 **Ожидаемый вывод:** `setka` — Running, `setka-celery-worker` — Running,
 `setka-celery-worker-wave` — Running, `setka-celery-beat` — Running,
 `setka-vk-bot` — Running, `setka-radar-intake` — Running, `setka-redis` — Ready,
-`setka-public-tunnel` — Disabled (туннель держит лаунчер мозга).
+`setka-public-tunnel` — Running (туннель держит наша задача; с 02.12.2026 —
+снова наша, см. `docs/ops/HOSTS.md`).
 
 > **Задачи без входа в систему.** Веб (`setka`), Redis (`setka-redis`) и туннель
 > (`setka-public-tunnel`) поднимаются при старте ОС по триггеру «при загрузке»
