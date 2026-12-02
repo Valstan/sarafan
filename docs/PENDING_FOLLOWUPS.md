@@ -59,6 +59,7 @@
 ## 🔴 Блокеры
 
 
+- **P276** [🔴 Рестарт юнита в сессии 0 (S4U) не работает — веб остался старым, убить без повышения нельзя](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P274** [🔴 База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P242** [🔴 Штатный ежедневный бэкап боевой базы падал и оставлял пустые файлы](pending/P242-ezhednevnyj-bekap-boevoj-bazy-sloman.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P164** [🔴 OOM вернулся: убит воркер, трижды minimax-code](pending/P164-celery-vorker-ubivaetsya-oom-primerno-raz-v.md) · `⏱ 2026-11-26 · snooze 0 · parked`
@@ -122,6 +123,7 @@
 
 ## 🟡 Техдолги
 
+- **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P272** [🟡 У региона с главной группой группа с известным городом, но без района проходит по имени](pending/P272-gorod-bez-rajona-prohodit-po-imeni-u-regiona-s-glavnoy-gruppoy.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P271** [🟡 Путь по локалитетам даёт «свой» в чужом районе: общий ключ сети («Турек»)](pending/P271-lokalitety-obshchiy-klyuch-seti-dayot-svoy-v-chuzhom-rayone.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
