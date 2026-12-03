@@ -267,7 +267,22 @@ MAMA), а не аккаунт-владелец. Матрица `group-setup-prob
 - **Предложка:** подтверждена пробой посторонним (`can_suggest=1`); у админа это
   поле всегда `0` — «предложка работает» у владельца не читается.
 - **Регресс:** `pytest tests/test_promotion/test_group_setup_vk.py` — 14 passed
-  (10 старых + 4 новых кейса каскада); полный прогон — в журнале PR.
+  (10 старых + 4 новых кейса каскада); `pytest tests/test_promotion/` — 241
+  passed.
+- **Полный прогон на боевой Windows-машине:** `pytest tests/ -q` —
+  **5665 passed, 37 skipped, 1 failed**. Единственное падение —
+  `tests/test_classifier/test_local_engine.py::test_daemon_local_mode_runs_command_without_ssh`:
+  на этой машине `bash` — заглушка WSL (в CI тест проходит); падение
+  **воспроизводится на чистом `origin/main`** и к правке отношения не имеет
+  ([P278](../pending/P278-test-rotacii-tokena-zavisit-ot-zhivogo-redis.md)).
+  Счётчик: было 5660 зелёных, стало 5665 — плюс ровно 5 новых тестов правки.
+  ⚠️ Windows-нюанс: прогон надо вести со **свежим** `--basetemp` внутри
+  репозитория. Каталог от прошлого прогона, оставленный с залоченными файлами,
+  даёт 381 ошибку `WinError 5` при уборке — и это не про код.
+- **CI (Linux), PR #1398:** обязательная проверка `test (3.12)` — **зелёная**,
+  5702 passed, 1 skipped, 1 warning (176,88 с). Отдельными шагами зелёные:
+  `Lint (pre-commit)`, `Expert review gate` («разбор на месте»),
+  `Memory ceilings gate`, `Secret scan (gitleaks)`.
 - **Негативный контроль:** отказ по правам воспроизведён **до** правки (MAMA и
   VITA — `[7]`), то есть тест кейса «отказ по правам → следующий аккаунт»
   проверяет ровно тот отказ, который чинили.
@@ -286,8 +301,11 @@ MAMA), а не аккаунт-владелец. Матрица `group-setup-prob
       [`docs/ops/group-setup-probe.md`](../ops/group-setup-probe.md); неверный
       факт в инвентаризации Марий Эла исправлен.
 - [x] `docs/SESSION_HANDOFF.md` обновлён по канону (потолок 16 КБ).
-- [x] Локальный гейт зелёный: `pre-commit run --all-files`, `pytest tests/ -q`.
-- [x] CI `test (3.12)` зелёный, PR смержен squash'ом.
+- [x] Локальный гейт зелёный: `pre-commit run --all-files`, `pytest tests/ -q`
+      (5665 passed, 37 skipped, 1 известное падение на живой Windows-машине).
+- [x] CI `test (3.12)` зелёный (PR #1398): 5702 passed, 1 skipped, 0 failed.
+- [ ] PR смержен squash'ом — признак выполнения промта: слитый PR с пометкой
+      «Промт КАРМАНА #1117».
 - [ ] Архив промта #1117 — за Управляющим (токена раздела `SARAFAN` с этой
       машины нет, [P286](../pending/P286-razdel-karmana-sarafan-ne-chitaetsya.md)).
 - [ ] Публикации в двух новых группах — проверка фактом 04.12 (волна).
