@@ -144,7 +144,8 @@
 - **P277** [🔴 Ёмкость движка MiniMax: слот был один, а воркер волн работает в два потока — отказы уходили в платный DeepSeek](pending/P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
-- **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский — за владельцем](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
+- **P290** [⏳ Субъект `mari_el_obl` без пула источников: активация региона даст пустые сводки](pending/P290-subekt-mari-el-bez-pula.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
+- **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P265** [🟡 Гард памяти движка на Windows мерял свободную RAM вместо запаса коммита](pending/P265-gard-pamyati-na-windows-meryal-ram-a-ne-zapas-komita.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P264** [🟡 Календарь публикационных слотов размазан по 17 местам — нужен общий модуль](pending/P264-kalendar-publikacionnyh-slotov-razmanan.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P263** [🟡 Локалитеты «Малмыж-Инфо» неполны — доноры из наших деревень уходят на разбор глазами](pending/P263-lokality-mi-ne-polny-donory-ne-opredelyayutsya.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
