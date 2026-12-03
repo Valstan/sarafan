@@ -140,7 +140,7 @@
 - **P283** [🟡 Не-дефолтные настройки боевой машины живут вне git — `config/local-stand.env` не в репозитории](pending/P283-nedefolnye-nastroyki-mashiny-zhivut-vne-git.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P282** [🟡 Замер витрины через .NET даёт ложный отказ — юникод-хост не матчится punycode](pending/P282-zamer-vitriny-cherez-net-dajot-lozhnyy-otkaz.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P279** [🟡 Комментарии к постам: community-токен не умеет wall.get — каждый чек сперва падает с кодом 27](pending/P279-community-token-ne-umeet-wall-get.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
-- **P278** [🟡 Тест ротации токенов зависит от живого Redis: падает от порядка кандидатов, а не от кода](pending/P278-test-rotacii-tokena-zavisit-ot-zhivogo-redis.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
+- **P278** [🟡 Тест ротации токенов зависел от живого Redis: падал от порядка, а не от кода (починено)](pending/P278-test-rotacii-tokena-zavisit-ot-zhivogo-redis.md) · `⏱ 2026-12-03 · snooze 0 · fresh · починено: тест отрезан от Redis, проверяет результат`
 - **P277** [🔴 Ёмкость движка MiniMax: слот был один, а воркер волн работает в два потока — отказы уходили в платный DeepSeek](pending/P277-yomkost-dvizhka-minimax-slot-odin-a-vorker-v-dva-potoka.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
