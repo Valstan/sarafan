@@ -746,15 +746,39 @@ async def test_pick_db_token_value_wins_over_env():
 
 
 @pytest.mark.asyncio
-async def test_pick_healthy_read_token_skips_dead_and_cooldowns_it():
-    """Мёртвый первый токен (error 5) → cooldown + отдаётся следующий живой."""
+async def test_pick_healthy_read_token_skips_dead_and_cooldowns_it(monkeypatch):
+    """Мёртвый токен (error 5) → cooldown в БД + отдаётся следующий живой.
+
+    **Проверяем результат, а не порядок probe'ов (P278).** Прежняя проверка
+    ``probed == ['dead_tok', 'live_tok']`` была контрактом на *порядок
+    кандидатов*, а порядок задаёт балансировка по расходу за сутки — то есть
+    **живые счётчики боевой машины** (``token_usage.get_calls_today``). На
+    живой машине порядок другой, и тест краснел не из-за кода (P226, P278).
+
+    Теперь предмет теста — ровно то, что написано в его имени:
+
+    * мёртвый токен уходит в cooldown на 24 часа (VK error 5) **с записью в БД**;
+    * читателю отдаётся живой токен.
+
+    Два условия, без которых прежний тест ничего не проверял:
+
+    * мок-сессия обязана отдавать строку мёртвого токена из
+      ``scalar_one_or_none()`` — иначе ``report_error()`` уходит в ветку
+      «no DB row — skipping persistence» и cooldown **не пишется вовсе**;
+    * расход за сутки обнулён явно (``_calls_today_safe → {}``), а порядок
+      задаёт ``last_used``: «никогда не использован» (NULL) — в голову.
+    """
     import modules.vk_token_router as vtr
 
-    rows_active = [
-        _vk_token_row("VALSTAN", "dead_tok"),
-        _vk_token_row("VITA", "live_tok"),
-    ]
-    session = _make_session_with_rows(rows_by_query=[rows_active])
+    dead = _vk_token_row("VALSTAN", "dead_tok")
+    live = _vk_token_row("VITA", "live_tok")
+    live.last_used = datetime(2026, 7, 12, 9, 0)  # использован → уходит в хвост
+    rows_active = [dead, live]
+    # Мок отдаёт строку мёртвого токена по scalar_one_or_none() — так
+    # report_error() находит её и записывает cooldown (см. докстринг выше).
+    session = _make_session_with_rows(rows_by_query=[rows_active], single_row=dead)
+
+    monkeypatch.setattr(vtr, "_calls_today_safe", lambda: {})
 
     probed = []
 
@@ -780,9 +804,20 @@ async def test_pick_healthy_read_token_skips_dead_and_cooldowns_it():
         with patch.object(vtr, "_probe_token_sync", _fake_probe):
             cand = await vtr.pick_healthy_read_token(session)
 
+    # Живой токен отдан читателю.
     assert cand is not None
     assert cand.name == "VITA"
-    assert probed == ["dead_tok", "live_tok"]
+    assert cand.token == "live_tok"
+    # Порядок probe'ов контрактом не считаем — важно, что мёртвый был проверен.
+    assert set(probed) == {"dead_tok", "live_tok"}
+
+    # Мёртвый — в cooldown: +24ч (VK error 5), с сообщением и счётчиком ошибок.
+    assert dead.last_error_code == 5
+    assert dead.consecutive_errors == 1
+    assert dead.error_message.startswith("auto-disable: VK error 5")
+    assert dead.disabled_until is not None
+    cooldown = dead.disabled_until - datetime.utcnow()
+    assert timedelta(hours=23) < cooldown <= timedelta(hours=24, minutes=1)
 
 
 @pytest.mark.asyncio

@@ -57,6 +57,11 @@ git status --short
 # ВК-бот: ошибки в логе демона («нет файла» ≠ «нет ошибок»)
 if (Test-Path logs\vk-bot.log) { Get-Content logs\vk-bot.log -Tail 200 | Select-String -Pattern 'error|critical|exception|traceback' | Select-Object -Last 5 } else { Write-Output 'vk-bot.log: MISSING' }
 
+# Гейт env ↔ БД по значениям VK-токенов (P288): значения одноимённых токенов
+# env и БД разошлись? exit 0 — расхождений нет, 1 — расхождение, 2 — не смог проверить
+.\venv\Scripts\python.exe scripts\check_vk_tokens_sync.py
+Write-Output "check_vk_tokens_sync exit=$LASTEXITCODE"
+
 # Ошибки в воркере (логи юнита в logs\, журналы systemd тут нет)
 Get-Content logs\setka-wave-worker.err.log -Tail 100 | Select-String -Pattern 'error|critical|exception|traceback' | Select-Object -Last 5
 ```
@@ -77,6 +82,7 @@ Get-Content logs\setka-wave-worker.err.log -Tail 100 | Select-String -Pattern 'e
 | стенд / задача setka-celery-beat | ✅ Running / ❌ ... |
 | стенд / задача setka-vk-bot | ✅ Running / ❌ ... |
 | vk-bot / heartbeat | N с назад (порог 15 мин) / ключа нет |
+| env ↔ БД / VK-токены | ✅ расхождений нет (exit 0) / ❌ расхождение (exit 1) / ⚠️ не смог проверить (exit 2) |
 | стенд / /api/health/full | ✅ 200 / ❌ ... |
 | стенд / git HEAD | `<hash> <subject>` |
 | очереди | celery=N, wave=N, digest=N |

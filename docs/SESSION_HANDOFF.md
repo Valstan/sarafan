@@ -3,7 +3,7 @@
 > Sticky-note для непрерывности между сессиями разработки SETKA. Перезаписывается через [`/close_session`](../.claude/commands/close_session.md) — историю смотри через `git log --follow -- docs/SESSION_HANDOFF.md`.
 
 **Status:** ACTIVE
-**Updated:** 2026-12-03 (вечер, 18:15)
+**Updated:** 2026-12-03 (ночь, 21:34)
 **Branch:** боевой `main` включает PR #1391 (правка шапки), #1390 (шапка после #1388), #1388 (сам handoff), #1387 (факты первой раскатки + `city`/`city_id`). Живое дерево машины — `chore/stand-live-2026-12-02`, **на origin** (`origin/chore/stand-live-2026-12-02`), содержимое дерева = `origin/main` (дифф пуст). Хэши — `git log --oneline -3 origin/main`.
 **Last release in prod:** боевой контур — **локальная Windows-машина владельца**. Health 200 (проверено 18:12). Активных регионов **84** (шард 1 — 42, шард 2 — 42), публикаций за 24 ч — **811** (за 2 ч — 49), очереди (celery/digest/agent) — **0**, wave — **5**, волны в работе: belholunitsa, bogorodskoe. Память: свободно **1,5 ГБ из 15,8** (занято 90 %) — health отдаёт предупреждение «High memory usage (>90 %)». PostgreSQL 5433 (S4U, сессия 0), Redis, VK-бот, приём радара, туннель витрины — Running.
 
@@ -45,8 +45,9 @@
 
 - **План:** отдельного плана нет; рабочая инструкция — [`docs/ops/region-activation-checklist.md`](ops/region-activation-checklist.md), факты по группам — [`docs/regions/mari-el-batch1-inventory.md`](regions/mari-el-batch1-inventory.md).
 - **Связанные коммиты сессии:** PR #1387 → `3f0a954` (факты первой раскатки, `city`/`city_id`), PR #1388 → `ecc6a6a` (этот handoff), PR #1390 → `f513d69` (шапка приведена в соответствие).
+- **Гейт «разбор обязателен»** (промт КАРМАНА #1116; решение владельца 03.12 21:00): `scripts/expert_review_gate.py` — правка, затрагивающая проект, обязана иметь разбор в `docs/experts/`; правило и исключения — `docs/EXPERTS.md` §8.1–8.2 (список гейт читает из канона). Разборов не было с 30.11 — теперь это видно машиной. PR #1395, разбор — `docs/experts/2026-12-03-gate-razbora-obyazatelen.md`, ADR-0028. Побочный эффект: чужая правка кода без разбора станет красной — обход только честный (написать разбор).
 - **Прод:** health 200, 84 активных региона, 811 публикаций за 24 ч, очереди (celery/digest/agent) пусты, память 1,5 ГБ свободно (90 % занято).
-- **Открытых PR:** нет; handoff уехал doc-only PR #1388 → `ecc6a6a`, правка шапки — PR #1390 → `f513d69`, финальная правка шапки — PR #1391 (`git log --oneline -3 origin/main`).
+- **Открытых PR:** нет; handoff уехал doc-only PR #1388 → `ecc6a6a`, правка шапки — PR #1390 → `f513d69`, финальная правка шапки — PR #1391 (`git log --oneline -3 origin/main`). Гейт разбора — PR #1395 (CI зелёный).
 - **Письма мозгу за 03.12 (7):** `potolki-fajlov-pamyati-podnyaty`, `nochnaya-pola-sarafan-pomnite-granicu`, `pribor-nochnogo-sreza-ne-videl-svoey-polomki`, `erratum-token-valstan-zhivoy-v-bd`, `answer-mama-tolko-v-bd`, `reshenie-vladeletsya-novyh-soobshchestv`, `fakty-pervoy-raskatki-mari-el`.
 
 ## Failed approaches (этой нитки)
