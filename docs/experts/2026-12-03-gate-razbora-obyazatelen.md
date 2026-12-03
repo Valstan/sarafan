@@ -333,8 +333,11 @@
 ## Приёмка
 
 - PR: [#1395](https://github.com/Valstan/sarafan/pull/1395) · гейт: pre-commit /
-  pytest (5660 passed, 37 skipped, 1 известное падение на живой Windows-машине,
-  P278) / CI `test (3.12)` + отдельный шаг `Expert review gate`.
+  pytest (локально 5660 passed, 37 skipped, 1 известное падение на живой
+  Windows-машине, P278) / CI `test (3.12)` — **зелёный**, 5697 passed, 1 skipped
+  (Linux) · отдельный шаг CI `Expert review gate` — **зелёный**: «база
+  origin/main, файлов в правке 11, изменено по делу 11, разбор требуют 4,
+  исключений в каноне 6, разбор на месте».
 - Что ушло в опыт проекта: [ADR-0028](../adr/0028-gate-razbora-obyazatelen.md),
   постулат П13 в `docs/PROJECT_LENS.md`, правило и исключения в
   `docs/EXPERTS.md` §8.1–8.2.

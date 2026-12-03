@@ -47,7 +47,7 @@
 - **Связанные коммиты сессии:** PR #1387 → `3f0a954` (факты первой раскатки, `city`/`city_id`), PR #1388 → `ecc6a6a` (этот handoff), PR #1390 → `f513d69` (шапка приведена в соответствие).
 - **Гейт «разбор обязателен»** (промт КАРМАНА #1116; решение владельца 03.12 21:00): `scripts/expert_review_gate.py` — правка, затрагивающая проект, обязана иметь разбор в `docs/experts/`; правило и исключения — `docs/EXPERTS.md` §8.1–8.2 (список гейт читает из канона). Разборов не было с 30.11 — теперь это видно машиной. PR #1395, разбор — `docs/experts/2026-12-03-gate-razbora-obyazatelen.md`, ADR-0028. Побочный эффект: чужая правка кода без разбора станет красной — обход только честный (написать разбор).
 - **Прод:** health 200, 84 активных региона, 811 публикаций за 24 ч, очереди (celery/digest/agent) пусты, память 1,5 ГБ свободно (90 % занято).
-- **Открытых PR:** нет; handoff уехал doc-only PR #1388 → `ecc6a6a`, правка шапки — PR #1390 → `f513d69`, финальная правка шапки — PR #1391 (`git log --oneline -3 origin/main`). Гейт разбора — PR #1395 (ждёт CI).
+- **Открытых PR:** нет; handoff уехал doc-only PR #1388 → `ecc6a6a`, правка шапки — PR #1390 → `f513d69`, финальная правка шапки — PR #1391 (`git log --oneline -3 origin/main`). Гейт разбора — PR #1395 (CI зелёный).
 - **Письма мозгу за 03.12 (7):** `potolki-fajlov-pamyati-podnyaty`, `nochnaya-pola-sarafan-pomnite-granicu`, `pribor-nochnogo-sreza-ne-videl-svoey-polomki`, `erratum-token-valstan-zhivoy-v-bd`, `answer-mama-tolko-v-bd`, `reshenie-vladeletsya-novyh-soobshchestv`, `fakty-pervoy-raskatki-mari-el`.
 
 ## Failed approaches (этой нитки)
