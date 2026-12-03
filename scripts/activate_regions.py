@@ -38,7 +38,20 @@ import asyncio
 import logging
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
+
+#: Корень репозитория — без него скрипт из ``scripts/`` не видит проектные
+#: модули (``database``, ``config``): при запуске ``python scripts/…`` в
+#: ``sys.path`` попадает только каталог ``scripts``.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from infra.windows.local_env import load_local_env  # noqa: E402
+
+#: Env-файл боевой машины (``config\local-stand.env``). На боевом VPS и в CI
+#: переменной ``SETKA_ENV_FILES`` нет — загрузка там no-op, секреты приходят
+#: из окружения.
+load_local_env()  # noqa: E402
 
 if TYPE_CHECKING:  # pragma: no cover — только для аннотаций
     from database.models import Region

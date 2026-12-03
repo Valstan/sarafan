@@ -62,8 +62,65 @@ def test_split_empty_input():
 
 def test_confirmed_ids_empty_input_returns_empty_set_without_vk():
     """Пустой вход id → пустое множество, VK не трогаем (возврат set, не None)."""
-    assert seed._confirmed_community_ids([]) == set()
-    assert seed._confirmed_community_ids([0, 0]) == set()
+    assert seed._confirmed_community_ids([], token="любой") == set()
+    assert seed._confirmed_community_ids([0, 0], token="любой") == set()
+
+
+# ---------------------------------------------------------------------------
+# Живой токен (03.12: отозванный токен выбивал весь пул в «не сообщества»)
+# ---------------------------------------------------------------------------
+
+
+class TestWorkingToken:
+    """Сидер берёт **рабочий** токен, а не «первый непустой».
+
+    **Класс отказа.** На боевой машине ``VK_TOKEN_VALSTAN`` отозван (VK error 5),
+    а ``VKClient`` глотает ошибку и отдаёт пустой список. Отозванный токен
+    выглядит как «ни одной группы не подтверждено» — и пул молча уходил в
+    «не сообщества» целиком (dry-run: «skipped (не сообщество): 45»). Кандидаты
+    были живые — токен был мёртв.
+    """
+
+    def test_probe_reports_dead_token(self, monkeypatch):
+        """Отозванный токен виден как отказ, а не как «пустое подтверждение»."""
+        monkeypatch.setattr(
+            seed,
+            "_probe_vk_token",
+            lambda token: (False, "VK error 5: User authorization failed"),
+        )
+        alive, reason = seed._probe_vk_token("dead")
+        assert alive is False
+        assert "error 5" in reason
+
+    def test_working_token_skips_dead_one(self, monkeypatch):
+        """Мёртвый токен пропускается, рабочий берётся."""
+        import config.runtime as runtime
+
+        monkeypatch.setattr(
+            runtime,
+            "VK_TOKENS",
+            {"VALSTAN": "dead-token", "VITA": "good-token"},
+            raising=False,
+        )
+        monkeypatch.setattr(
+            seed,
+            "_probe_vk_token",
+            lambda token: (token == "good-token", "жив" if token == "good-token" else "error 5"),
+        )
+        token, report = seed._working_vk_token()
+        assert token == "good-token"
+        assert "VITA" in report
+
+    def test_no_working_token_is_reported(self, monkeypatch):
+        """Рабочих токенов нет → сидер обязан остановиться, а не сеять молча."""
+        import config.runtime as runtime
+
+        monkeypatch.setattr(runtime, "VK_TOKENS", {"VALSTAN": "dead"}, raising=False)
+        monkeypatch.setattr(seed, "_probe_vk_token", lambda token: (False, "error 5"))
+        token, report = seed._working_vk_token()
+        assert token is None
+        assert "рабочий токен не найден" in report
+        assert "VALSTAN" in report
 
 
 # ---------------------------------------------------------------------------
