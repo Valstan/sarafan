@@ -4,8 +4,8 @@
 
 **Status:** ACTIVE
 **Updated:** 2026-12-03 (вечер, 18:00)
-**Branch:** `origin/main` = `3f0a954` (PR #1387 слит: факты первой раскатки + исправление про `city`/`city_id`). Живое дерево машины — `chore/stand-live-2026-12-02` (**локальная**, не пуш), содержимое дерева = `origin/main` (дифф пуст).
-**Last release in prod:** боевой контур — **локальная Windows-машина владельца**. Health 200 (проверено 17:42). Активных регионов **84**, публикаций за 24 ч — **807**, очереди (celery/wave/digest/agent) — **0**, волны в работе: alekseevsky, alkeevsky, almetyevsky. Память: свободно **2,4 ГБ из 15,8** (занято 84 %). PostgreSQL 5433 (S4U, сессия 0), Redis, VK-бот, приём радара, туннель витрины — Running.
+**Branch:** `origin/main` = `ecc6a6a` (PR #1388 слит — этот handoff; PR #1387 — факты первой раскатки + исправление про `city`/`city_id`). Живое дерево машины — `chore/stand-live-2026-12-02`, **на origin** (`origin/chore/stand-live-2026-12-02`), подтянуто до `main` merge-коммитом `7f78682`; содержимое дерева = `origin/main` (дифф пуст).
+**Last release in prod:** боевой контур — **локальная Windows-машина владельца**. Health 200 (проверено 18:00). Активных регионов **84**, публикаций за 24 ч — **801**, очереди (celery/digest/agent) — **0**, wave — **2**, волны в работе: apastovsky, arbazh, arsk. Память: свободно **1,7 ГБ из 15,8** (занято 89 %). PostgreSQL 5433 (S4U, сессия 0), Redis, VK-бот, приём радара, туннель витрины — Running.
 
 ---
 
@@ -46,7 +46,7 @@
 - **План:** отдельного плана нет; рабочая инструкция — [`docs/ops/region-activation-checklist.md`](ops/region-activation-checklist.md), факты по группам — [`docs/regions/mari-el-batch1-inventory.md`](regions/mari-el-batch1-inventory.md).
 - **Связанные коммиты сессии:** `5827fde`, `545655b`, `7177916` (PR #1387 → `3f0a954`).
 - **Прод:** health 200, 84 активных региона, 807 публикаций за 24 ч, очереди пусты, память 2,4 ГБ свободно.
-- **Открытых PR:** нет; этот handoff уехал отдельным doc-only PR (`git log --oneline -3 origin/main`).
+- **Открытых PR:** нет; этот handoff уехал doc-only PR #1388 → `ecc6a6a` (`git log --oneline -3 origin/main`).
 - **Письма мозгу за 03.12 (7):** `potolki-fajlov-pamyati-podnyaty`, `nochnaya-pola-sarafan-pomnite-granicu`, `pribor-nochnogo-sreza-ne-videl-svoey-polomki`, `erratum-token-valstan-zhivoy-v-bd`, `answer-mama-tolko-v-bd`, `reshenie-vladeletsya-novyh-soobshchestv`, `fakty-pervoy-raskatki-mari-el`.
 
 ## Failed approaches (этой нитки)
