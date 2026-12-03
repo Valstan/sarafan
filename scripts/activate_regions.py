@@ -74,6 +74,10 @@ class Target:
     code: str
     screen_name: Optional[str] = None
     group_id: Optional[int] = None  # отрицательный, как хранится в regions
+    #: ``True`` — адрес подставлен по умолчанию (суффикс батча №1), а не назван
+    #: владельцем явно. Для новых субъеков нумерация своя, и об этом стоит сказать
+    #: прямо в сообщении о ненайденной группе.
+    screen_name_is_default: bool = False
 
 
 @dataclass
@@ -100,7 +104,15 @@ def parse_target(raw: str) -> Target:
         raise ValueError(f"пустой код региона в аргументе '{raw}'")
     hint = hint.strip()
     if not hint:
-        return Target(code=code, screen_name=code + DEFAULT_SCREEN_NAME_SUFFIX)
+        # Адрес по умолчанию — суффикс батча №1 (Кировская, 43). У новых
+        # субъеков нумерация своя (Марий Эл — 12), поэтому пометим, что адрес
+        # **подставлен**, а не назван владельцем: сообщение о ненайденной группе
+        # тогда подскажет явную форму.
+        return Target(
+            code=code,
+            screen_name=code + DEFAULT_SCREEN_NAME_SUFFIX,
+            screen_name_is_default=True,
+        )
     # Числовой хинт — это id группы; принимаем и со знаком, и без.
     if hint.lstrip("-").isdigit():
         return Target(code=code, group_id=-abs(int(hint)))
@@ -136,7 +148,18 @@ def evaluate_readiness(
 
     if group_id is None:
         hint = target.screen_name or (str(target.group_id) if target.group_id else "?")
-        verdict.blockers.append(f"группа не найдена в VK (искали '{hint}') — сначала создать")
+        # Суффикс короткого адреса по умолчанию — от батча №1 (Кировская, 43).
+        # У новых субъеков своя нумерация (Марий Эл — 12), и молчаливый поиск не
+        # по тому адресу уводит владельца создавать группу с чужим суффиксом.
+        explicit = (
+            " — адрес задаётся явно: <код>=<screen_name>, напр. "
+            "mari_tureksky=mari_tureksky_info12"
+            if target.screen_name_is_default
+            else ""
+        )
+        verdict.blockers.append(
+            f"группа не найдена в VK (искали '{hint}') — сначала создать{explicit}"
+        )
     if pool_size == 0:
         verdict.blockers.append("пул источников пуст — активация даст пустые сводки")
     if (
