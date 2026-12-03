@@ -29,10 +29,74 @@ import asyncio
 import json
 import sys
 from collections import Counter
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+#: Корень репозитория — без него скрипт из ``scripts/`` не видит проектные
+#: модули (``database``, ``config``): при запуске ``python scripts/…`` в
+#: ``sys.path`` попадает только каталог ``scripts``.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def _confirmed_community_ids(vk_abs_ids: List[int]) -> Optional[set]:
+from infra.windows.local_env import load_local_env  # noqa: E402
+
+#: Env-файл боевой машины (``config\local-stand.env``). На боевом VPS и в CI
+#: переменной ``SETKA_ENV_FILES`` нет — загрузка там no-op, секреты приходят
+#: из окружения. Без этой строки скрипт падает с «DATABASE_URL is not set».
+load_local_env()  # noqa: E402
+
+
+def _probe_vk_token(token: str) -> Tuple[bool, str]:
+    """Жив ли токен — по ответу VK, а не по «ответ пришёл».
+
+    Возвращает (жив, причина). Различать «токен отозван» и «сеть отвалилась»
+    обязательно: в первом случае токен надо заменить, во втором — повторить
+    позже, и молчать оба раза нельзя.
+    """
+    import urllib.parse
+    import urllib.request
+
+    url = "https://api.vk.com/method/users.get?access_token=%s&v=5.199" % urllib.parse.quote(token)
+    try:
+        with urllib.request.urlopen(url, timeout=25) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - сеть/SSL: токен тут ни при чём
+        return False, "сеть: %s: %s" % (type(exc).__name__, exc)
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if error:
+        return False, "VK error %s: %s" % (error.get("error_code"), error.get("error_msg"))
+    return True, "жив"
+
+
+def _working_vk_token() -> Tuple[Optional[str], str]:
+    """Первый VK-токен, который VK принимает, и отчёт по остальным.
+
+    **Почему не «первый непустой».** На боевой машине ``VK_TOKEN_VALSTAN``
+    отозван (VK error 5), а ``VKClient`` глотает ошибку и возвращает пустой
+    список. Отозванный токен в итоге выглядит как «ни одной группы не
+    подтверждено» — и пул молча уходил в «не сообщества» **целиком**: dry-run
+    показывал «skipped (не сообщество): 45», будто кандидаты мертвы. На самом
+    деле токен был мёртв, а группы — живые.
+
+    Проверка идёт явным запросом к VK: отозванный токен отбрасывается, рабочий
+    используется. Если рабочих нет — сидер **останавливается** (см. `_run`),
+    а не сеет непроверенный пул.
+    """
+    try:
+        from config.runtime import VK_TOKENS
+    except Exception:  # noqa: BLE001 - нет конфигурации VK
+        return None, "VK_TOKENS недоступен"
+    tried = []
+    for name, token in (VK_TOKENS or {}).items():
+        if not token:
+            continue
+        alive, reason = _probe_vk_token(token)
+        if alive:
+            return token, "токен %s жив" % name
+        tried.append("%s (%s)" % (name, reason))
+    return None, ("рабочий токен не найден: " + "; ".join(tried)) if tried else "токенов нет"
+
+
+def _confirmed_community_ids(vk_abs_ids: List[int], token: str) -> Optional[set]:
     """Через ``groups.getById`` вернуть подмножество id, подтверждённых VK как
     СООБЩЕСТВА.
 
@@ -41,20 +105,19 @@ def _confirmed_community_ids(vk_abs_ids: List[int]) -> Optional[set]:
     Закрывает seed-ветку протечки личных профилей в community-пул (brain
     2026-06-30, парный к фиксу ``_harvest_repost_owner_ids`` в discovery).
 
-    Возвращает ``None``, если VK-токен недоступен или вызов упал — тогда
-    валидация пропускается, и сидер работает как раньше (важно для окружений
-    без VK: локальный dry-run, тесты).
+    Токен передаётся снаружи и должен быть **проверен** (см.
+    ``_working_vk_token``): отозванный токен выглядит как «подтверждено
+    пустое» и выбивает весь пул.
+
+    Возвращает ``None``, если вызов упал — тогда валидация пропускается, и сидер
+    работает как раньше (важно для окружений без VK: тесты).
     """
     ids = sorted({int(v) for v in vk_abs_ids if v})
     if not ids:
         return set()
     try:
-        from config.runtime import VK_TOKENS
         from modules.vk_monitor.vk_client import VKClient
-    except Exception:  # noqa: BLE001 - нет конфигурации VK → валидация недоступна
-        return None
-    token = next((t for t in (VK_TOKENS or {}).values() if t), None)
-    if not token:
+    except Exception:  # noqa: BLE001 - нет клиента VK → валидация недоступна
         return None
     try:
         client = VKClient(token=token)
@@ -190,7 +253,24 @@ async def _run(
 
     # 2. Best-effort VK-валидация: отсеять id, которые VK НЕ подтверждает как
     #    сообщество (личные профили / удалённые). Без токена — пропускаем.
-    confirmed = _confirmed_community_ids([p["vk_abs"] for p in parsed]) if validate else None
+    #
+    #    Токен сначала проверяется: отозванный выглядит как «подтверждено
+    #    пустое» и выбивает весь пул в «не сообщества». Рабочих токенов нет —
+    #    останавливаемся, а не сеем непроверенное (--no-validate — явный
+    #    выход из этого правила).
+    confirmed: Optional[set] = None
+    if validate:
+        token, token_report = _working_vk_token()
+        print("  · VK-токен: %s" % token_report, file=sys.stderr)
+        if token is None:
+            print(
+                "  ! пул НЕ засеян: проверить его нечем. Выдайте рабочий VK-токен "
+                "(на боевой машине рабочий — VITA, VALSTAN отозван) или запустите "
+                "с --no-validate, если пул проверен вручную.",
+                file=sys.stderr,
+            )
+            return 2
+        confirmed = _confirmed_community_ids([p["vk_abs"] for p in parsed], token=token)
     parsed, not_community = _split_by_community_confirmation(parsed, confirmed)
     if validate and confirmed is None:
         print(
