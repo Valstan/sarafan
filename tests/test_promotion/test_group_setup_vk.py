@@ -9,6 +9,7 @@ from modules.promotion.group_setup_vk import (
     pin_post,
     post_welcome,
     upload_avatar,
+    upload_avatar_cascade,
     upload_cover,
 )
 
@@ -110,6 +111,81 @@ def test_upload_avatar_empty_upload_fails():
         up.return_value.json.return_value = {"photo": ""}
         res = upload_avatar(api, 123, b"jpeg")
     assert not res.ok
+
+
+def _denied_api():
+    """Аккаунт, которому группа не принадлежит: [7] на получении адреса загрузки."""
+    return _api(
+        **{
+            "photos.getOwnerPhotoUploadServer": VkError(
+                7, "Permission to perform this action is denied"
+            )
+        }
+    )
+
+
+def _owner_api():
+    """Аккаунт-владелец: полный цикл аватара."""
+    return _api(
+        **{
+            "photos.getOwnerPhotoUploadServer": {"upload_url": "http://up"},
+            "photos.saveOwnerPhoto": {"photo_id": 5},
+            "wall.get": {
+                "items": [{"id": 42, "text": "", "attachments": [{"type": "photo"}]}],
+            },
+            "wall.delete": 1,
+        }
+    )
+
+
+def test_upload_avatar_cascade_falls_back_to_owner_account():
+    """Первый аккаунт отказал по правам — аватар ставит следующий (владелец).
+
+    Реальный случай 03.12: канал брал «user-токен вообще» (MAMA из
+    publish-каскада), а группе принадлежит VALSTAN — MAMA получал [7].
+    """
+    denied, owner = _denied_api(), _owner_api()
+    with patch("modules.promotion.group_setup_vk.requests.post") as up:
+        up.return_value.json.return_value = {"server": 1, "hash": "h", "photo": "p"}
+        res = upload_avatar_cascade([("MAMA", denied), ("VALSTAN", owner)], 123, b"jpeg")
+    assert res.ok
+    assert res.payload["account"] == "VALSTAN"
+    # Отказ по правам стоит одного user-вызова, успешный цикл — четырёх.
+    assert res.payload["calls"] == 1 + 4
+    owner.wall.delete.assert_called_once_with(owner_id=-123, post_id=42)
+
+
+def test_upload_avatar_cascade_all_denied_is_permanent():
+    """Все аккаунты отказали по правам — повтор не поможет (permanent)."""
+    res = upload_avatar_cascade([("MAMA", _denied_api()), ("VITA", _denied_api())], 123, b"jpeg")
+    assert not res.ok
+    assert res.vk_error_code == 7
+    assert res.payload["permanent"] is True
+    assert res.payload["calls"] == 2
+    assert "MAMA" in res.detail and "VITA" in res.detail
+
+
+def test_upload_avatar_cascade_transient_error_is_not_permanent():
+    """129 «Invalid photo» — транзиторный: канал имеет право повторить."""
+    api = _api(
+        **{
+            "photos.getOwnerPhotoUploadServer": {"upload_url": "http://up"},
+            "photos.saveOwnerPhoto": VkError(129),
+        }
+    )
+    with patch("modules.promotion.group_setup_vk.requests.post") as up:
+        up.return_value.json.return_value = {"server": 1, "hash": "h", "photo": "p"}
+        res = upload_avatar_cascade([("VALSTAN", api)], 123, b"jpeg")
+    assert not res.ok
+    assert res.vk_error_code == 129
+    assert res.payload["permanent"] is False
+
+
+def test_upload_avatar_cascade_without_accounts_fails_honestly():
+    """Нет аккаунтов — это отказ, а не «всё на месте»."""
+    res = upload_avatar_cascade([], 123, b"jpeg")
+    assert not res.ok
+    assert "нет живых" in res.detail
 
 
 def test_upload_cover_full_cycle():
