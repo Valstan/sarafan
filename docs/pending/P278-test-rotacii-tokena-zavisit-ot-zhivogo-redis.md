@@ -86,7 +86,11 @@ Redis (`token_usage.get_calls_today`), при равенстве — по `last_
 
 - `pytest tests/test_vk_token_router/` — **45 passed**; гвард поддельного Redis
   не сработал, то есть команд не было ни одной.
-- Полный прогон `pytest tests/` — зелёный (число — в отчёте PR).
+- Полный прогон `pytest tests/` — на CI (Linux) зелёный; на боевой
+  Windows-машине одно падение —
+  `tests/test_classifier/test_local_engine.py::test_daemon_local_mode_runs_command_without_ssh`,
+  и оно **воспроизводится на чистом `origin/main`** (проверено в отдельном
+  worktree), то есть к правке отношения не имеет.
 - Целевой тест — и в одиночку, и в общем прогоне: результат не зависит от
   состояния боевой машины.
 
