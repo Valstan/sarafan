@@ -51,6 +51,13 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from infra.windows.local_env import load_local_env  # noqa: E402
+
+#: Env-файл боевой машины (``config\local-stand.env``). На боевом VPS и в CI
+#: переменной ``SETKA_ENV_FILES`` нет — загрузка там no-op, секреты приходят
+#: из окружения. Без этой строки скрипт падает с «DATABASE_URL is not set».
+load_local_env()  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("setup_groups")
 

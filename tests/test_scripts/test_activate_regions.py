@@ -109,6 +109,29 @@ def test_missing_group_blocks():
     assert any("группа не найдена" in b for b in verdict.blockers)
 
 
+def test_default_screen_name_says_how_to_name_the_group():
+    """Адрес по умолчанию — суффикс батча №1 (Кировская, 43).
+
+    У новых субъеков нумерация своя (Марий Эл — 12), и молчаливый поиск по
+    «кировскому» адресу уводит владельца создавать группу с чужим суффиксом.
+    Поэтому сообщение о ненайденной группе подсказывает явную форму.
+    """
+    target = activate_regions.parse_target("mari_tureksky")
+    verdict = _evaluate(target=target, group_id=None, group_title=None)
+    blocker = next(b for b in verdict.blockers if "группа не найдена" in b)
+    assert "mari_tureksky_info43" in blocker
+    assert "mari_tureksky=mari_tureksky_info12" in blocker
+
+
+def test_explicit_screen_name_needs_no_hint():
+    """Адрес назван явно — подсказка про форму не нужна."""
+    target = activate_regions.parse_target("mari_tureksky=mari_tureksky_info12")
+    verdict = _evaluate(target=target, group_id=None, group_title=None)
+    blocker = next(b for b in verdict.blockers if "группа не найдена" in b)
+    assert "mari_tureksky_info12" in blocker
+    assert "адрес задаётся явно" not in blocker
+
+
 def test_unknown_region_blocks_and_stops_early():
     """Нет региона — дальше проверять нечего, остальные факты не смотрим."""
     verdict = _evaluate(region=None)
