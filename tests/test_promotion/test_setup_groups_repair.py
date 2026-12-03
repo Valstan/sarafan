@@ -5,6 +5,10 @@
 со второго захода, записывался в журнал как `error` — и `--repair` докладывал
 провалом ровно то, ради чего существует (найдено на живом прогоне 2026-09-01,
 `oparino` и `sanchursk`).
+
+Аватар ставится перебором живых аккаунтов (``user_accounts``): право есть
+только у владельца группы, у чужого аккаунта ВК отвечает [7]. Отказ по правам
+повтором не лечится и потому не ретраится.
 """
 
 import importlib.util
@@ -50,11 +54,18 @@ def _run(mod, *, snapshot, avatar_results=(), cover_results=(), community_api=Ma
         ),
         patch.object(mod, "interval", return_value=0),
     ):
-        return mod.repair_region(TARGET, user_api=MagicMock(), community_api=community_api)
+        return mod.repair_region(
+            TARGET, user_accounts=[("VALSTAN", MagicMock())], community_api=community_api
+        )
 
 
 OK = SetupResult(ok=True)
 FAIL = SetupResult(ok=False, vk_error_code=129, detail="Invalid photo")
+#: Отказ по правам: аватар ставит только владелец группы, у чужого аккаунта
+#: ВК отвечает [7]. Повтор его не лечит.
+DENIED = SetupResult(
+    ok=False, vk_error_code=7, detail="Permission to perform this action is denied"
+)
 
 
 @pytest.fixture(scope="module")
@@ -134,8 +145,26 @@ def test_snapshot_failure_is_not_a_repair(mod):
         return_value=SetupResult(ok=False, detail="timeout"),
     ):
         summary, calls, ok = mod.repair_region(
-            TARGET, user_api=MagicMock(), community_api=MagicMock()
+            TARGET, user_accounts=[("VALSTAN", MagicMock())], community_api=MagicMock()
         )
     assert ok is False
     assert calls == 0
     assert "снимок не взялся" in summary
+
+
+def test_avatar_permission_denied_is_not_retried(mod):
+    """Отказ по правам ([7]) повтором не лечится — гонять его по кругу незачем.
+
+    Право ставить аватар есть только у владельца группы; у чужого аккаунта ВК
+    отвечает [7] (замер 03.12 на club243936917/985: MAMA и VITA отказали,
+    VALSTAN — владелец — прошёл). Ретрай здесь съедал бы user-бюджет VALSTAN
+    и ничего не менял в ВК.
+    """
+    summary, calls, ok = _run(
+        mod,
+        snapshot={"has_photo": False, "has_cover": True},
+        avatar_results=[DENIED, DENIED, DENIED],
+    )
+    assert ok is False
+    assert calls == 1, "отказ по правам стоит одного вызова, и он же последний"
+    assert "повтор не поможет" in summary
