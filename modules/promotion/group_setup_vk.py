@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -35,6 +35,20 @@ from modules.promotion.branding import COVER_H, COVER_W
 logger = logging.getLogger(__name__)
 
 _UPLOAD_TIMEOUT = 60
+
+#: Отказ ВК «нет прав» (7) — аккаунту, которому группа **не принадлежит**.
+#:
+#: Аватар сообщества ставит только владелец группы: у чужого аккаунта
+#: ``photos.getOwnerPhotoUploadServer`` отвечает именно этим кодом (замер
+#: 03.12 на club243936917 и club243936985 — MAMA и VITA получили [7], VALSTAN,
+#: которому группы принадлежат, — ок). Матрица
+#: ``docs/ops/group-setup-probe.md`` это знала, а канал setup — нет: он брал
+#: «user-токен вообще» (первый живой кандидат publish-каскада, сейчас MAMA) и
+#: упирался в [7] на каждой группе, созданной не под этим аккаунтом.
+VK_PERMISSION_DENIED = 7
+
+#: User-вызовы на один аватар: get-server → save → wall.get → wall.delete.
+USER_CALLS_PER_AVATAR = 4
 
 # Кроп обложки — ВЕСЬ загружаемый холст, ни пикселем меньше.
 #
@@ -212,6 +226,68 @@ def upload_avatar(user_api, group_id: int, image_bytes: bytes) -> SetupResult:
     except Exception as exc:  # noqa: BLE001
         logger.warning("avatar set, system-post cleanup failed for %s: %s", gid, exc)
         return SetupResult(ok=True, detail=f"аватар стоит, чистка не удалась: {str(exc)[:120]}")
+
+
+def upload_avatar_cascade(
+    user_accounts: List[Tuple[str, Any]],
+    group_id: int,
+    image_bytes: bytes,
+) -> SetupResult:
+    """Аватар: перебор живых аккаунтов, пока один не сможет.
+
+    ``user_accounts`` — список ``(имя аккаунта, api)`` в порядке «владелец
+    группы → остальные». Кто именно владелец, ВК не сообщает: у чужого
+    аккаунта ``photos.getOwnerPhotoUploadServer`` отвечает ``[7]``, поэтому
+    порядок перебора и есть проверка прав, а не косметика.
+
+    Возвращает ``SetupResult``; в ``payload``:
+
+    * ``account`` — имя сработавшего аккаунта (или ``None``);
+    * ``calls`` — потраченные user-вызовы;
+    * ``permanent`` — ``True``, если все отказы — по правам (``[7]``): повтор
+      не поможет, ждать нечего.
+
+    Отказ по правам стоит одного user-вызова (снимок адреса загрузки) и не
+    меняет ничего в ВК, поэтому перебор безопасен.
+    """
+    calls = 0
+    details: List[str] = []
+    only_denied = True
+    last: Optional[SetupResult] = None
+
+    for name, api in user_accounts:
+        res = upload_avatar(api, group_id, image_bytes)
+        if res.ok:
+            return SetupResult(
+                ok=True,
+                vk_error_code=res.vk_error_code,
+                detail=res.detail,
+                payload={
+                    **(res.payload or {}),
+                    "account": name,
+                    "calls": calls + USER_CALLS_PER_AVATAR,
+                    "permanent": False,
+                },
+            )
+        # Отказ по правам случился на ПЕРВОМ шаге (получение адреса загрузки) —
+        # это один user-вызов; отказ позже (например 129 «Invalid photo»)
+        # стоит полного набора.
+        denied = res.vk_error_code == VK_PERMISSION_DENIED
+        calls += 1 if denied else USER_CALLS_PER_AVATAR
+        only_denied = only_denied and denied
+        details.append(f"{name}: [{res.vk_error_code}] {res.detail}")
+        last = res
+
+    if last is None:
+        return SetupResult(
+            ok=False, detail="нет живых user-аккаунтов", payload={"permanent": False}
+        )
+    return SetupResult(
+        ok=False,
+        vk_error_code=last.vk_error_code,
+        detail="; ".join(details),
+        payload={"account": None, "calls": calls, "permanent": only_denied},
+    )
 
 
 def upload_cover(community_api, group_id: int, image_bytes: bytes) -> SetupResult:

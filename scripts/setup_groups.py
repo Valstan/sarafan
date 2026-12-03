@@ -47,7 +47,7 @@ import logging
 import os
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -165,6 +165,52 @@ async def load_tokens() -> Tuple[Optional[str], Dict[int, str]]:
     from modules.vk_token_router import load_vk_routing
 
     return await load_vk_routing()
+
+
+async def load_user_accounts() -> List[Tuple[str, Any]]:
+    """Живые user-аккаунты для аватара и закрепа: ``(имя, api)``.
+
+    **Аккаунт-владелец — первым.** ``load_vk_routing()`` отдаёт первого живого
+    кандидата publish-каскада (сейчас — MAMA), а аватар сообщества ставит
+    только тот аккаунт, которому группа принадлежит: у чужого
+    ``photos.getOwnerPhotoUploadServer`` отвечает ``[7] Permission to perform
+    this action is denied`` (замер 03.12 на club243936917 и club243936985 —
+    MAMA и VITA отказали, VALSTAN прошёл). Поэтому «user-токен» в канале
+    setup — это не один токен, а **список живых аккаунтов**, и перебор по ним
+    и есть проверка прав.
+
+    Аккаунт-владелец берётся тем же правилом, что и заливка фото в стену
+    (``config.runtime.get_photo_upload_token_names`` → ``token_for_account``):
+    это аккаунт, от которого выпущены наши community-ключи, то есть владелец
+    групп. Правило не дублируется, а переиспользуется.
+    """
+    import vk_api
+
+    from config.runtime import get_photo_upload_token_names
+    from database.connection import AsyncSessionLocal
+    from modules.vk_token_router import TokenOp, TokenPolicy
+
+    async with AsyncSessionLocal() as session:
+        policy = TokenPolicy(session)
+        owner = None
+        for name in get_photo_upload_token_names():
+            candidate = await policy.token_for_account(name)
+            if candidate is not None:
+                owner = candidate
+                break
+        candidates = await policy.pick(TokenOp.COMMUNITY_WRITE)
+
+    accounts: List[Tuple[str, Any]] = []
+    seen = set()
+    if owner is not None:
+        accounts.append((owner.name, vk_api.VkApi(token=owner.token).get_api()))
+        seen.add(owner.token)
+    for cand in candidates:
+        if cand.source != "user" or cand.token in seen:
+            continue
+        accounts.append((cand.name, vk_api.VkApi(token=cand.token).get_api()))
+        seen.add(cand.token)
+    return accounts
 
 
 async def claim_setup(region_id: int, version: int) -> Optional[int]:
@@ -349,7 +395,7 @@ def process_region(
     target: dict,
     *,
     apply: bool,
-    user_api,
+    user_accounts: List[Tuple[str, Any]],
     community_api,
     out_dir: Optional[str],
 ) -> Tuple[str, str, Optional[dict]]:
@@ -362,12 +408,12 @@ def process_region(
         get_current,
         pin_post,
         post_welcome,
-        upload_avatar,
+        upload_avatar_cascade,
         upload_cover,
     )
 
     gid = target["vk_group_id"]
-    snap = get_current(community_api or user_api, gid)
+    snap = get_current(community_api or (user_accounts[0][1] if user_accounts else None), gid)
     if not snap.ok:
         return "error", f"снимок не взялся: {snap.detail}", None
     cur = snap.payload or {}
@@ -405,20 +451,35 @@ def process_region(
 
     if community_api is None:
         return "error", "нет community-ключа — full-режим невозможен", None
+    if not user_accounts:
+        return "error", "нет живого user-аккаунта — аватар и закреп невозможны", None
 
     report: dict = {"before": cur, "applied": [], "errors": []}
-    steps = [
-        ("description", lambda: edit_description(community_api, gid, texts["description"])),
-        ("avatar", lambda: upload_avatar(user_api, gid, texts["avatar"])),
-        ("cover", lambda: upload_cover(community_api, gid, texts["cover"])),
-    ]
-    for field, action in steps:
-        res = action()
-        if res.ok:
-            report["applied"].append(field)
-        else:
-            report["errors"].append(f"{field}: [{res.vk_error_code}] {res.detail}")
-        time.sleep(interval())
+
+    res = edit_description(community_api, gid, texts["description"])
+    if res.ok:
+        report["applied"].append("description")
+    else:
+        report["errors"].append(f"description: [{res.vk_error_code}] {res.detail}")
+    time.sleep(interval())
+
+    # Аватар — перебором живых аккаунтов: ставит тот, кому группа принадлежит.
+    # Сработавший аккаунт идёт и в закреп (у него есть права на стене).
+    avatar_res = upload_avatar_cascade(user_accounts, gid, texts["avatar"])
+    acting_account = (avatar_res.payload or {}).get("account")
+    if avatar_res.ok:
+        report["applied"].append("avatar")
+        report["account"] = acting_account
+    else:
+        report["errors"].append(f"avatar: [{avatar_res.vk_error_code}] {avatar_res.detail}")
+    time.sleep(interval())
+
+    res = upload_cover(community_api, gid, texts["cover"])
+    if res.ok:
+        report["applied"].append("cover")
+    else:
+        report["errors"].append(f"cover: [{res.vk_error_code}] {res.detail}")
+    time.sleep(interval())
 
     posted = post_welcome(community_api, gid, texts["welcome"])
     if posted.ok:
@@ -426,7 +487,8 @@ def process_region(
         report["applied"].append("welcome_post")
         report["post_url"] = f"https://vk.ru/wall-{abs(int(gid))}_{post_id}"
         time.sleep(interval())
-        pinned = pin_post(user_api, gid, post_id)
+        pin_api = _api_for_account(user_accounts, acting_account)
+        pinned = pin_post(pin_api, gid, post_id)
         if pinned.ok:
             report["applied"].append("pin")
         else:
@@ -440,6 +502,14 @@ def process_region(
     return mode, summary, report
 
 
+def _api_for_account(user_accounts: List[Tuple[str, Any]], account: Optional[str]) -> Any:
+    """Api сработавшего аккаунта (закреп) — иначе первый доступный."""
+    for name, api in user_accounts:
+        if account is None or name == account:
+            return api
+    return None
+
+
 def interval() -> float:
     from config.promo import get_post_interval_seconds
 
@@ -449,7 +519,7 @@ def interval() -> float:
 def repair_region(
     target: dict,
     *,
-    user_api,
+    user_accounts: List[Tuple[str, Any]],
     community_api,
     retries: int = 2,
 ) -> Tuple[str, int, bool]:
@@ -470,11 +540,17 @@ def repair_region(
     существует. Так и вышло 01.09: у `oparino` и `sanchursk` аватары встали,
     а строки остались `error`, потому что вызывающий искал слово «ошибки» в
     сводке. Тот же класс, что и гейт, называвший не тот счётчик (PR #588).
+
+    **Аватар ставится перебором живых аккаунтов** (см.
+    ``modules.promotion.group_setup_vk.upload_avatar_cascade``): право ставить
+    аватар есть только у владельца группы, а «user-токен» в этом канале — не
+    один, а список. Отказ по правам (``[7]``) повтором не лечится, поэтому
+    он сразу считается окончательным, а транзиторные (129) — ретраятся.
     """
-    from modules.promotion.group_setup_vk import get_current, upload_avatar, upload_cover
+    from modules.promotion.group_setup_vk import get_current, upload_avatar_cascade, upload_cover
 
     gid = target["vk_group_id"]
-    snap = get_current(community_api or user_api, gid)
+    snap = get_current(community_api or (user_accounts[0][1] if user_accounts else None), gid)
     if not snap.ok:
         # Снимка нет — судить не о чем; «не смогли посмотреть» это не «всё
         # починили», поэтому запись остаётся error и регион вернётся сюда.
@@ -491,12 +567,19 @@ def repair_region(
 
     if "avatar" in missing:
         for attempt in range(retries + 1):
-            res = upload_avatar(user_api, gid, texts["avatar"])
-            user_calls += 4
+            res = upload_avatar_cascade(user_accounts, gid, texts["avatar"])
+            user_calls += int((res.payload or {}).get("calls") or 0)
             if res.ok:
                 done.append("avatar")
+                account = (res.payload or {}).get("account")
+                if account:
+                    logger.info("  %-14s аватар поставил аккаунт %s", target["code"], account)
                 break
             errors.append(f"avatar#{attempt}: [{res.vk_error_code}] {res.detail}")
+            if (res.payload or {}).get("permanent"):
+                # Отказ по правам: повтор того же набора не поможет.
+                errors.append("avatar: отказ по правам — повтор не поможет")
+                break
             time.sleep(interval())
         time.sleep(interval())
 
@@ -1171,14 +1254,19 @@ async def run_repair(codes: Optional[List[str]], by_snapshot: bool = False) -> i
         t["_neighbor_index"] = nb_index
 
     user_token, community_tokens = await load_tokens()
-    user_api = vk_api.VkApi(token=user_token).get_api() if user_token else None
-    if user_api is None:
-        logger.error("Нет user-токена")
+    user_accounts = await load_user_accounts()
+    if not user_accounts:
+        logger.error("Нет живых user-аккаунтов")
         return 2
 
     budget = get_valstan_call_budget()
     spent = 0
-    logger.info("REPAIR: регионов с ошибками %d, бюджет %d user-вызовов", len(targets), budget)
+    logger.info(
+        "REPAIR: регионов с ошибками %d, бюджет %d user-вызовов, аккаунты: %s",
+        len(targets),
+        budget,
+        ", ".join(name for name, _ in user_accounts),
+    )
     for target in targets:
         if spent >= budget:
             logger.info("  %-14s ⏸ бюджет исчерпан", target["code"])
@@ -1187,7 +1275,7 @@ async def run_repair(codes: Optional[List[str]], by_snapshot: bool = False) -> i
         comm_token = community_tokens.get(gid)
         community_api = vk_api.VkApi(token=comm_token).get_api() if comm_token else None
         summary, calls, ok = await asyncio.to_thread(
-            repair_region, target, user_api=user_api, community_api=community_api
+            repair_region, target, user_accounts=user_accounts, community_api=community_api
         )
         spent += calls
         await mark_repaired(target["region_id"], TEMPLATE_VERSION, summary, ok)
@@ -1271,9 +1359,9 @@ async def amain() -> int:
         t["_neighbor_index"] = nb_index
 
     user_token, community_tokens = await load_tokens()
-    user_api = vk_api.VkApi(token=user_token).get_api() if user_token else None
-    if args.apply and user_api is None:
-        logger.error("Нет user-токена — аватары и закреп невозможны")
+    user_accounts = await load_user_accounts()
+    if args.apply and not user_accounts:
+        logger.error("Нет живого user-аккаунта — аватары и закреп невозможны")
         return 2
 
     budget = get_valstan_call_budget()
@@ -1310,7 +1398,7 @@ async def amain() -> int:
             process_region,
             target,
             apply=args.apply,
-            user_api=user_api,
+            user_accounts=user_accounts,
             community_api=community_api,
             out_dir=args.out,
         )
