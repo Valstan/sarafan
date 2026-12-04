@@ -409,13 +409,13 @@ async def _end_session(
 ):
     """Погасить куку ЕСА и увести человека туда, откуда он вышел.
 
-    Кука одна на весь ``.вмалмыже.рф`` (см. web/api/auth.py::_cookie_domain), так
+    Кука одна на весь ``.вмалмыже.рф`` (см. web/api/session_cookie.py::cookie_domain), так
     что это выход **из всех сервисов сразу** — ровно то, чего не давал локальный
     logout сайта. Возврат к клиенту — только в его зону; иначе своя страница
     входа с пометкой, а не 4xx в лицо человеку.
     """
     from modules.radar.auth import SESSION_COOKIE
-    from web.api.auth import _cookie_domain
+    from web.api.session_cookie import cookie_domain
 
     _check_enabled()
     _enforce_ip_rate(request, "logout")
@@ -436,7 +436,7 @@ async def _end_session(
                 cid,
             )
     resp = RedirectResponse(target or "/login?logged_out=1", status_code=302)
-    resp.delete_cookie(SESSION_COOKIE, domain=_cookie_domain())
+    resp.delete_cookie(SESSION_COOKIE, domain=cookie_domain())
     _audit.info(
         "logout client=%s returned=%s user=%s",
         cid or "-",
