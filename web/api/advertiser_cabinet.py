@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,9 +31,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.ad_landing import PAYMENTS, RECEIPT_NOTE, build_price_table
 from database.connection import get_db_session
 from database.models import AdClient, AdPayment, AdPublication, AdScheduledPost, Region
-from modules.ad_cabinet import advertiser_link, chat, client_orders, client_photos, impersonation
+from database.models_extended import RadarUser
+from modules.ad_cabinet import (
+    advertiser_link,
+    chat,
+    client_orders,
+    client_photos,
+    entry_link,
+    impersonation,
+)
 from modules.ad_cabinet.balance import compute_balance
 from modules.ad_cabinet.interaction_log import log_interaction
+from web.api.session_cookie import set_session_cookie
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -199,6 +208,130 @@ async def onboarding(
             dedup_key=f"signup:{client.id}",
         )
     return {"is_advertiser": True, "client": client.to_dict()}
+
+
+# ----------------------------------------------------------------------
+# Вход по одноразовой ссылке (P291)
+# ----------------------------------------------------------------------
+
+
+def _entry_page(message: str, *, status_code: int = 410) -> HTMLResponse:
+    """Человеческая страница отказа: ссылка одноразовая — объясняем словами."""
+    safe = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    html = (
+        '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+        "<title>Кабинет САРАФАНА</title>"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '</head><body style="font-family:system-ui,sans-serif;max-width:34rem;margin:2rem auto;'
+        'padding:0 1rem;color:#1c1c1c">'
+        '<h1 style="font-size:1.25rem">Кабинет САРАФАНА</h1>'
+        f"<p>{safe}</p>"
+        "<p>Напишите владельцу в ВК-боте — он пришлёт новую ссылку.</p>"
+        "</body></html>"
+    )
+    return HTMLResponse(content=html, status_code=status_code)
+
+
+async def _has_linked_card(db: AsyncSession, user_id: int) -> bool:
+    """У юзера уже есть карточка?
+
+    Две карточки на одного юзера ломают выборку карточек по ``radar_user_id``
+    (``resolve_client`` ждёт ровно одну строку) — то есть кабинет клиента
+    упал бы в 500. Значит вторую карточку нельзя вешать на того же юзера.
+    """
+    row = (
+        await db.execute(select(AdClient.id).where(AdClient.radar_user_id == user_id).limit(1))
+    ).first()
+    return row is not None
+
+
+async def _vk_id_taken(db: AsyncSession, vk_id: int) -> bool:
+    """Занят ли VK-id другой строкой? У ``radar_users.vk_user_id`` частичный
+    уникальный индекс — второй юзер с тем же VK-id просто не создался бы."""
+    row = (
+        await db.execute(select(RadarUser.id).where(RadarUser.vk_user_id == vk_id).limit(1))
+    ).first()
+    return row is not None
+
+
+async def _ensure_client_user(db: AsyncSession, card: AdClient) -> Optional[RadarUser]:
+    """Локальная строка пользователя для карточки клиента.
+
+    Порядок: готовая привязка (``card.radar_user_id``) → строка по
+    VK-идентичности (``radar_users.vk_user_id == card.author_vk_id``) → новая
+    строка. Новая строка — **без логина и пароля**: вход в кабинет только по
+    ссылке, пароля здесь не существует (и не должен).
+
+    Инвариант: **одна карточка ↔ один юзер**. Нарушение ломает выборку
+    карточек в кабинете (500 в зоне денег клиента).
+    """
+    if card.radar_user_id:
+        user = await db.get(RadarUser, int(card.radar_user_id))
+        if user is not None:
+            return user
+
+    vk_id = int(card.author_vk_id) if card.author_vk_id and int(card.author_vk_id) > 0 else None
+    if vk_id is not None:
+        user = (
+            await db.execute(select(RadarUser).where(RadarUser.vk_user_id == vk_id))
+        ).scalar_one_or_none()
+        if user is not None and not await _has_linked_card(db, user.id):
+            card.radar_user_id = user.id
+            await db.commit()
+            return user
+
+    user = RadarUser(
+        role="advertiser",
+        is_active=True,
+        display_name=card.name[:128] if card.name else None,
+    )
+    if vk_id is not None and not await _vk_id_taken(db, vk_id):
+        user.vk_user_id = vk_id
+    db.add(user)
+    await db.flush()
+    card.radar_user_id = user.id
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+@router.get("/entry")
+async def entry(
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Вход в кабинет по одноразовой ссылке (P291).
+
+    Ссылку выдаёт бот: клиент из рекламной рассылки не имеет строки в
+    ``radar_users`` (после переезда ЕСА аккаунты живут в её БД, а наша копия
+    заморожена), поэтому вход через ЕСА для него **не замыкается** — кабинет
+    не открывался никому из рассылки. Здесь карточка названа в самой ссылке,
+    и приложение находит (или заводит) локальную строку пользователя и
+    выдаёт сессионную cookie.
+
+    Ссылка одноразовая (``modules/ad_cabinet/entry_link.py``): при первом
+    открытии она сгорает, дальше человек работает по cookie. Подпись та же,
+    что у сессий, — подделать её нельзя.
+
+    Операторская зона сюда не попадает: её пути (``/ad``, ``/tokens``) не
+    проходят через ``/api/advertiser/*``.
+    """
+    token = request.query_params.get("token") or ""
+    payload = entry_link.verify(token)
+    if payload is None:
+        return _entry_page("Ссылка недействительна или истекла.")
+    client_id = entry_link.consume(payload)
+    if client_id is None:
+        return _entry_page("Ссылка уже использована — попросите новую в боте.")
+    card = (await db.execute(select(AdClient).where(AdClient.id == client_id))).scalar_one_or_none()
+    if card is None:
+        return _entry_page("Карточка клиента не найдена.", status_code=404)
+    user = await _ensure_client_user(db, card)
+    if user is None:
+        return _entry_page("Не удалось открыть кабинет. Напишите владельцу.", status_code=500)
+    redirect = RedirectResponse(f"{entry_link.CABINET_BASE}/cabinet", status_code=302)
+    set_session_cookie(redirect, user)
+    return redirect
 
 
 class TelemetryIn(BaseModel):
