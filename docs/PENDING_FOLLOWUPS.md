@@ -145,6 +145,7 @@
 - **P275** [🔴 Прокси в переменных окружения тихо убивал все httpx-вызовы (починено) — alert-канал Telegram не проверен](pending/P275-proksi-v-okruzhenii-tiho-ubivaet-httpx-vyvovy.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P267** [⏳ Разбор предложенных постов сети (промт КАРМАНА #282): код готов, ждёт применения](pending/P267-razbor-predlozhennyh-postov-seti.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P290** [⏳ Субъект `mari_el_obl` без пула источников: активация региона даст пустые сводки](pending/P290-subekt-mari-el-bez-pula.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
+- **P291** [🔴 Кабинет открыт, но клиент из бота в него не войдёт: нет строки в `radar_users` после переезда ЕСА](pending/P291-kabinet-klientam-iz-bota-net-akkayunta-v-radar-users.md) · `⏱ 2026-12-04 · snooze 0 · fresh · кабинет открыт 04.12 (эталон белого списка + страж путей); остаток — аккаунты: одноразовая ссылка из бота / зеркало ЕСА / не делать — решение владельца`
 - **P266** [⏳ Марий Эл, первая порция: Мари-Турекский, Моркинский, Новоторъяльский](pending/P266-mari-el-pervaya-porciya.md) · `⏱ 2026-11-30 · snooze 0 · fresh`
 - **P265** [🟡 Гард памяти движка на Windows мерял свободную RAM вместо запаса коммита](pending/P265-gard-pamyati-na-windows-meryal-ram-a-ne-zapas-komita.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P264** [🟡 Календарь публикационных слотов размазан по 17 местам — нужен общий модуль](pending/P264-kalendar-publikacionnyh-slotov-razmanan.md) · `⏱ 2026-11-29 · snooze 0 · fresh`

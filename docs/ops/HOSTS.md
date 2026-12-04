@@ -83,6 +83,18 @@ https, а для доменов, оставшихся за панелью Джи
   Проверено на боксе портала 30.11: `/regions/links` → 200, `/api/regions/vk-links`
   → 200, `/static/js/region_links.js` → 200, `/api/landing/orders` → 405 (метод
   другой, маршрут жив), `/tokens` → **404**, `/api/health` → 404.
+  ✅ **С 04.12 в списке ещё и кабинет рекламодателя** (решение владельца:
+  «сразу вернуть кабинет»): `/cabinet`, `/api/advertiser/*`, `/login`,
+  `/api/auth/logout`, `/api/auth/me`, `/static/*`. До этого бот давал клиенту
+  ссылку `сарафан.вмалмыже.рф/cabinet`, а она вела в **404** — разбор
+  [`docs/experts/2026-12-04-kabinet-reklamodatelya-ssylka-vedet-v-404.md`](../experts/2026-12-04-kabinet-reklamodatelya-ssylka-vedet-v-404.md).
+  **Эталон списка — [`config/nginx_sarafan_public_paths.conf`](../../config/nginx_sarafan_public_paths.conf)**:
+  это то, что ставится на бокс, и его же проверяет страж
+  [`tests/test_ad_cabinet/test_public_paths.py`](../../tests/test_ad_cabinet/test_public_paths.py)
+  (путь, который кабинет тянет и который забыли, = красный тест).
+  Клиентская зона приложения под сессией **всегда**, даже при выключенном
+  гейте: `middleware/auth_gate.py` (`ADVERTISER_ZONE_*`) — иначе `/api/advertiser/*`
+  отдаёт 401 и кабинет не открывается никому.
 * **Витрина на двух адресах, страница одна.** На `сарафан.вмалмыже.рф` корень
   домена и `/regions/links` отдают байт-в-байт одинаковый ответ (замер 30.11:
   одинаковый sha256), а `валентин.вмалмыже.рф/sarafan/` — та же витрина; корень
