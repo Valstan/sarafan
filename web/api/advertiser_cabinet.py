@@ -316,6 +316,8 @@ async def entry(
     Операторская зона сюда не попадает: её пути (``/ad``, ``/tokens``) не
     проходят через ``/api/advertiser/*``.
     """
+    from modules.radar_id.vk_upstream import ad_cabinet_canonical_url
+
     token = request.query_params.get("token") or ""
     payload = entry_link.verify(token)
     if payload is None:
@@ -329,7 +331,7 @@ async def entry(
     user = await _ensure_client_user(db, card)
     if user is None:
         return _entry_page("Не удалось открыть кабинет. Напишите владельцу.", status_code=500)
-    redirect = RedirectResponse(f"{entry_link.CABINET_BASE}/cabinet", status_code=302)
+    redirect = RedirectResponse(ad_cabinet_canonical_url(), status_code=302)
     set_session_cookie(redirect, user)
     return redirect
 

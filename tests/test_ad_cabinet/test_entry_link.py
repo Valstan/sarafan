@@ -214,6 +214,28 @@ async def test_two_cards_of_one_vk_get_separate_users(db_session, redis_store, s
 
 
 @pytest.mark.asyncio
+async def test_entry_redirects_to_ascii_canonical(db_session, redis_store, secret):
+    """Редирект — в ASCII-виде канона (punycode), а не percent-encoded IDN.
+
+    Живая приёмка 04.12: Location с процентным кодированием кириллицы браузер
+    проходит, а обычный HTTP-клиент (urllib, превью-боты) — нет: он не умеет
+    отправлять такой Host. Канонический адрес — один источник
+    (`modules.radar_id.vk_upstream::ad_cabinet_canonical_url`).
+    """
+    card = AdClient(author_vk_id=555005, name="Пятый", stage="detected")
+    db_session.add(card)
+    await db_session.commit()
+    await db_session.refresh(card)
+
+    token = entry_link.issue(card.id, ttl_seconds=60)
+    response = await advertiser_cabinet.entry(_request(token), db_session)
+    assert response.status_code == 302
+    location = response.headers["location"]
+    assert location.isascii(), location
+    assert location.endswith("/cabinet")
+
+
+@pytest.mark.asyncio
 async def test_entry_refuses_used_link(db_session, redis_store, secret):
     """Ссылка одноразовая: второе открытие — отказ, а не второй вход."""
     card = AdClient(author_vk_id=555003, name="Клиент Третий", stage="detected")
