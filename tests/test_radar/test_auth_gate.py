@@ -946,3 +946,48 @@ def test_cabinet_canonical_helpers(monkeypatch):
     assert vu.ad_cabinet_canonical_redirect(_ISSUER_HOST) == f"https://{_SARAFAN_HOST}/cabinet"
     # Сарафан больше НЕ «кабинет на корне»: корень — витрина/дашборд.
     assert vu.is_ad_cabinet_host(_SARAFAN_HOST) is False
+
+
+# ─── Kill-switch и клиентская зона кабинета (04.12) ────────────────────────
+#
+# На локальной боевой машине гейт выключен (WEB_AUTH_ENABLED=0): войти в
+# операторский интерфейс нельзя — сессионная cookie выдаётся на домен зоны
+# (.xn--80adkdyec4j.xn--p1ai), и браузер на 127.0.0.1 её не сохраняет.
+# Но кабинет рекламодателя — зона денег клиента, и он под сессией ВСЕГДА:
+# без request.state.user его /api/advertiser/* отдаёт 401, то есть кабинет
+# не открывается никому (решение владельца 04.12: «сразу вернуть кабинет»).
+
+
+def test_kill_switch_keeps_cabinet_zone_under_gate(client, monkeypatch):
+    """Без сессии кабинет не отдаётся даже при выключенном гейте."""
+    monkeypatch.setenv("WEB_AUTH_ENABLED", "0")
+    # Без браузерного Accept — честный 401, а не тихая выдача.
+    assert client.get("/cabinet").status_code == 401
+    assert client.get("/api/advertiser/me").status_code == 401
+    # Браузерный GET уводит на вход, а не отдаёт страницу.
+    resp = client.get("/cabinet", headers={"Accept": "text/html"}, follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("/login?next=")
+
+
+def test_kill_switch_still_opens_operator_zone(client, monkeypatch):
+    """Операторский интерфейс локально остаётся открытым — гейт выключен как раньше."""
+    monkeypatch.setenv("WEB_AUTH_ENABLED", "0")
+    assert client.get("/api/ad-crm/clients").status_code == 200
+    assert client.get("/").status_code == 200
+
+
+def test_kill_switch_advertiser_with_cookie_reaches_cabinet(client, monkeypatch):
+    """Сессия рекламодателя работает: кабинет и его API отдают данные."""
+    monkeypatch.setenv("WEB_AUTH_ENABLED", "0")
+    client.cookies.update(_cookie_for(ADVERTISER))
+    assert client.get("/cabinet").status_code == 200
+    assert client.get("/api/advertiser/me").status_code == 200
+
+
+def test_kill_switch_owner_keeps_operator_access(client, monkeypatch):
+    """Владелец под сессией видит и кабинет, и операторскую зону."""
+    monkeypatch.setenv("WEB_AUTH_ENABLED", "0")
+    client.cookies.update(_cookie_for(OPERATOR))
+    assert client.get("/cabinet").status_code == 200
+    assert client.get("/api/ad-crm/clients").status_code == 200

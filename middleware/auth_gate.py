@@ -236,6 +236,27 @@ ADVERTISER_ONBOARDING_EXACT = (
     "/api/advertiser/telemetry",
 )
 
+#: Клиентская зона кабинета — единственная, которую kill-switch НЕ отключает.
+#:
+#: Почему так: гейт выключают на локальной машине ради операторского интерфейса
+#: (``/ad``, ``/tokens``) — войти в него нельзя: сессионная cookie выдаётся на
+#: домен зоны (``.xn--80adkdyec4j.xn--p1ai``), и браузер на ``127.0.0.1`` её не
+#: сохраняет, то есть вход физически не замыкается. Но кабинет рекламодателя —
+#: зона денег клиента, и он должен быть под сессией ВСЕГДА, иначе ``/api/advertiser/*``
+#: отдаёт 401 (нет ``request.state.user``) и кабинет не открывается никому.
+#: Решение владельца 04.12: «сразу вернуть кабинет». Операторская зона при этом
+#: не меняется — она остаётся loopback-зоной без гейта, как сейчас.
+#:
+#: Граница узкая: только ``/cabinet`` (страница) и ``/api/advertiser/`` (данные).
+ADVERTISER_ZONE_EXACT = ("/cabinet",)
+ADVERTISER_ZONE_PREFIXES = ("/api/advertiser",)
+
+
+def _is_advertiser_zone(path: str) -> bool:
+    """Путь принадлежит клиентской зоне кабинета (её kill-switch не отключает)."""
+    return _is_exact(path, ADVERTISER_ZONE_EXACT) or _is_prefixed(path, ADVERTISER_ZONE_PREFIXES)
+
+
 UserLoader = Callable[[int], Awaitable[Optional[object]]]
 
 
@@ -496,10 +517,12 @@ class AuthGateMiddleware(BaseHTTPMiddleware):
         self._user_loader = user_loader or _default_user_loader
 
     async def dispatch(self, request: Request, call_next):
-        if os.getenv("WEB_AUTH_ENABLED", "1") == "0":
-            return await call_next(request)
-
         path = request.url.path
+
+        # Kill-switch отключает гейт целиком — но НЕ клиентскую зону кабинета
+        # (см. ADVERTISER_ZONE_*): кабинет рекламодателя под сессией всегда.
+        if os.getenv("WEB_AUTH_ENABLED", "1") == "0" and not _is_advertiser_zone(path):
+            return await call_next(request)
 
         on_sarafan = _on_sarafan_host(request)
         if _is_exact(path, PUBLIC_EXACT):
