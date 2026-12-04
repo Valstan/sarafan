@@ -59,7 +59,8 @@
    администратором в MAMA-группах. Инструкция с параметрами и id городов —
    в разборе §«Инструкция владельцу».
 2. **Агент (сразу после файлов с ключами):**
-   `add_community_token.py <файл> <community_id>` → `activate_regions.py
+   `scripts/add_community_token.py <файл> <community_id>` (значение ключа — только
+   из файла, наружу маска и `sha256[:8]`) → `activate_regions.py
    <код>=<group_id> --apply` → `setup_groups.py --apply --regions zvenigovo,
    parangsky, sernursky, volzhsky, orshansky, kuzhensky`.
 3. **Приёмка по канону:** `has_photo` и `cover.enabled` в `groups.getById`
