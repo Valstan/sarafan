@@ -204,6 +204,7 @@ async def preview(campaign_id: int, db: AsyncSession = Depends(get_db_session)):
         template,
         author_name=r.name if r is not None else "Имя",
         cabinet_id=r.client_id if r is not None else None,
+        cabinet_link=outreach._recipient_cabinet_link(r.client_id if r is not None else None),
         **ctx,
     )
     return {"recipient": r.to_dict() if r is not None else None, "body": body, "length": len(body)}

@@ -31,6 +31,8 @@ MSG_MAX = 4000  # запас до лимита ВК 4096 (как dialog.VK_MSG_M
 HEAD = "📋 Мои посты"
 #: Сколько строк смотрим, чтобы посчитать заказы клиента (две колонки, дёшево).
 SCAN_LIMIT = 2000
+#: Обычный адрес кабинета — запасной вариант: одноразовая ссылка (P291) не
+#: выдалась (Redis лежит) или её не передали.
 CABINET_URL = "https://сарафан.вмалмыже.рф/cabinet"
 STATUS_RU = {
     "pending": "на одобрении",
@@ -235,12 +237,16 @@ def render(
     hidden_exact: bool = True,
     max_orders: int = 10,
     msg_max: int = MSG_MAX,
+    cabinet_link: Optional[str] = None,
 ) -> List[str]:
     """Экран «Мои посты» — список сообщений под лимит ВК. Чистая.
 
     ``hidden`` — сколько заказов клиента не попало в выборку (считает
     ``list_for_client`` по всей истории, а не по окну).
+    ``cabinet_link`` — ссылка входа в кабинет (одноразовая, P291); без неё
+    в хвосте стоит обычный адрес кабинета.
     """
+    link = cabinet_link or CABINET_URL
     if not views:
         return ["Постов пока нет — нажмите «🛒 Заказать пост»."]
     groups = _group(views)
@@ -249,8 +255,8 @@ def render(
     if hidden > 0:
         word = plural_ru(hidden, "заказ", "заказа", "заказов")
         count = f"{hidden}" if hidden_exact else f"{hidden}+"
-        blocks.append(f"…и ещё {count} {word} — полный список в кабинете: {CABINET_URL}")
-    tail = f"\n…список обрезан, целиком — в кабинете: {CABINET_URL}"
+        blocks.append(f"…и ещё {count} {word} — полный список в кабинете: {link}")
+    tail = f"\n…список обрезан, целиком — в кабинете: {link}"
     chunks: List[str] = []
     cur = HEAD
     for b in blocks:

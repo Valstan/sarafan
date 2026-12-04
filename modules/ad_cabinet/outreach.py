@@ -397,6 +397,20 @@ def offer_placeholders() -> Dict[str, str]:
     }
 
 
+def _recipient_cabinet_link(client_id: Optional[int]) -> Optional[str]:
+    """Одноразовая ссылка входа в кабинет адресата (P291).
+
+    Письмо уходит конкретному человеку, и обещание «свой кабинет» в нём
+    должно быть правдой: у клиента из рассылки нет строки в ``radar_users``,
+    и обычная ссылка уводила бы его в тупик (через ЕСА он не входит).
+    """
+    if not client_id:
+        return None
+    from modules.ad_cabinet import entry_link
+
+    return entry_link.link(int(client_id), ttl_seconds=entry_link.TTL_LETTER_SECONDS)
+
+
 def render_offer(
     template_body: str,
     *,
@@ -404,13 +418,20 @@ def render_offer(
     community_name: Optional[str] = None,
     region_name: Optional[str] = None,
     cabinet_id: Optional[int] = None,
+    cabinet_link: Optional[str] = None,
 ) -> str:
-    """Оффер: плейсхолдеры цен/ссылок подставляются до ``message_builder.render``."""
+    """Оффер: плейсхолдеры цен/ссылок подставляются до ``message_builder.render``.
+
+    ``cabinet_link`` — одноразовая ссылка входа в кабинет ЭТОГО адресата
+    (P291). Без неё подставляется обычный адрес кабинета.
+    """
     from modules.ad_cabinet.message_builder import render
 
     body = template_body or ""
     values = offer_placeholders()
     values["cabinet_id"] = str(cabinet_id) if cabinet_id else ""
+    if cabinet_link:
+        values["cabinet_link"] = cabinet_link
     for key, value in values.items():
         body = body.replace("{" + key + "}", value)
     return render(
@@ -697,7 +718,13 @@ async def run_outreach_tick(
                 await session.commit()
                 await session.refresh(r)
                 ctx = await _render_context(session, r, ctx_cache)
-                r.body = render_offer(template, author_name=r.name, cabinet_id=r.client_id, **ctx)
+                r.body = render_offer(
+                    template,
+                    author_name=r.name,
+                    cabinet_id=r.client_id,
+                    cabinet_link=_recipient_cabinet_link(r.client_id),
+                    **ctx,
+                )
                 if camp.dry_run:
                     r.status = "dry_run"
                     r.attempts = max(0, int(r.attempts or 0) - 1)  # сухой прогон — не попытка
@@ -893,7 +920,13 @@ async def manual_list(session, campaign_id: int) -> List[Dict[str, Any]]:
     stored = 0
     for r in rows:
         ctx = await _render_context(session, r, cache)
-        body = r.body or render_offer(template, author_name=r.name, cabinet_id=r.client_id, **ctx)
+        body = r.body or render_offer(
+            template,
+            author_name=r.name,
+            cabinet_id=r.client_id,
+            cabinet_link=_recipient_cabinet_link(r.client_id),
+            **ctx,
+        )
         if body and not (r.body or "").strip():
             r.body = body
             stored += 1

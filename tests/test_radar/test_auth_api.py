@@ -7,6 +7,7 @@ from fastapi import HTTPException, Response
 
 from modules.radar import auth as auth_core
 from web.api import auth as auth_api
+from web.api import session_cookie
 
 
 class _FakeSession:
@@ -167,11 +168,11 @@ async def test_logout_deletes_cookie_with_domain(monkeypatch):
 
 def test_cookie_domain_env(monkeypatch):
     monkeypatch.delenv("SESSION_COOKIE_DOMAIN", raising=False)
-    assert auth_api._cookie_domain() is None
+    assert session_cookie.cookie_domain() is None
     monkeypatch.setenv("SESSION_COOKIE_DOMAIN", "")
-    assert auth_api._cookie_domain() is None  # пустая строка = host-only
+    assert session_cookie.cookie_domain() is None  # пустая строка = host-only
     monkeypatch.setenv("SESSION_COOKIE_DOMAIN", ".example.com")
-    assert auth_api._cookie_domain() == ".example.com"
+    assert session_cookie.cookie_domain() == ".example.com"
 
 
 def test_register_in_validates_login_charset():

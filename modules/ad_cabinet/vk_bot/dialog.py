@@ -40,7 +40,14 @@ from sqlalchemy import select
 
 from database.models import AdClient, AdPayment, AdPublication, AdScheduledPost, Region
 from database.models_extended import RadarUser
-from modules.ad_cabinet import chat, client_orders, client_photos, client_posts, photo_retention
+from modules.ad_cabinet import (
+    chat,
+    client_orders,
+    client_photos,
+    client_posts,
+    entry_link,
+    photo_retention,
+)
 from modules.ad_cabinet.balance import compute_balance
 from modules.ad_cabinet.interaction_log import log_interaction
 from utils.text_utils import plural_ru
@@ -86,8 +93,6 @@ BUTTON_TEXT: Dict[str, str] = {
     "✅ Подтвердить": CMD_CONFIRM,
     "✅ Готово": CMD_REGIONS_DONE,
 }
-
-CABINET_URL = "https://сарафан.вмалмыже.рф/cabinet"
 
 STEP_ORDER_TEXT = "order_text"
 STEP_ORDER_REGIONS = "order_regions"
@@ -795,7 +800,12 @@ async def handle(
         return [(prices_text(discount=disc, package=st["package"]), MAIN_KEYBOARD)], None, events
     if cmd == CMD_POSTS:
         views, hidden, exact = await client_posts.list_for_client(session, client.id)
-        chunks = client_posts.render(views, hidden=hidden, hidden_exact=exact)
+        chunks = client_posts.render(
+            views,
+            hidden=hidden,
+            hidden_exact=exact,
+            cabinet_link=entry_link.link(client.id, ttl_seconds=entry_link.TTL_MESSAGE_SECONDS),
+        )
         # Кнопки отмены — только под ПОСЛЕДНИМ сообщением: в ВК клавиатура одна
         # на диалог, и повесив её на каждый кусок, мы бы просто перезаписывали
         # её же, а клиент видел бы кнопки под случайным куском списка.
@@ -877,11 +887,16 @@ async def handle(
             msg = "Неоплаченных счетов нет — всё чисто 👍"
         return [(msg, MAIN_KEYBOARD)], None, events
     if cmd == CMD_CABINET:
+        # Ссылка ОДНОРАЗОВАЯ (P291): клиент из рассылки не имеет строки в
+        # radar_users и через ЕСА не входит, поэтому вход — по ссылке, которую
+        # выдаёт бот. Кнопку можно нажать ещё раз — бот выдаст новую ссылку.
+        link = entry_link.link(client.id, ttl_seconds=entry_link.TTL_BUTTON_SECONDS)
         return (
             [
                 (
-                    f"Ваш кабинет №{client.id}: {CABINET_URL}\n"
-                    "Вход — через ВКонтакте, той же кнопкой, что здесь.",
+                    f"Ваш кабинет №{client.id}: {link}\n"
+                    "Ссылка одноразовая и живёт полчаса. Если она протухла — "
+                    "нажмите «🏠 Кабинет» ещё раз, я пришлю новую.",
                     MAIN_KEYBOARD,
                 )
             ],

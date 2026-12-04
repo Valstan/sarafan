@@ -28,14 +28,8 @@ from sqlalchemy import select
 from database import models  # noqa: F401
 from database.connection import AsyncSessionLocal
 from database.models_extended import RadarUser
-from modules.radar.auth import (
-    SESSION_COOKIE,
-    SESSION_TTL_SECONDS,
-    hash_password,
-    issue_session_token,
-    password_fragment,
-    verify_password,
-)
+from modules.radar.auth import hash_password, verify_password
+from web.api.session_cookie import clear_session_cookie, set_session_cookie
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -50,28 +44,6 @@ class RegisterIn(BaseModel):
     login: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
     password: str = Field(..., min_length=8, max_length=256)
     invite_code: str = Field(..., min_length=1, max_length=128)
-
-
-def _cookie_domain() -> str | None:
-    # SSO между поддоменами (вход./радар.вмалмыже.рф — один app): env
-    # SESSION_COOKIE_DOMAIN=.<punycode-домен> расшаривает cookie на все
-    # поддомены. Пусто (дефолт) = host-only, как раньше.
-    return os.getenv("SESSION_COOKIE_DOMAIN") or None
-
-
-def _set_session_cookie(response: Response, user: RadarUser) -> None:
-    # password_hash nullable с миграции 052 (соц-only аккаунты) — fragment от "".
-    token = issue_session_token(user.id, user.role, password_fragment(user.password_hash or ""))
-    response.set_cookie(
-        SESSION_COOKIE,
-        token,
-        max_age=SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="lax",
-        # На проде cookie ходит только по HTTPS; локальный dev (http) выключает env'ом.
-        secure=os.getenv("SESSION_COOKIE_SECURE", "1") == "1",
-        domain=_cookie_domain(),
-    )
 
 
 @router.post("/login")
@@ -90,14 +62,14 @@ async def login(body: LoginIn, response: Response):
             raise HTTPException(status_code=401, detail="Неверный логин или пароль")
         user.last_login_at = datetime.utcnow()
         await session.commit()
-        _set_session_cookie(response, user)
+        set_session_cookie(response, user)
         return {"ok": True, "role": user.role, "login": user.login}
 
 
 @router.post("/logout")
 async def logout(response: Response):
     """Погасить сессию (удалить cookie; токен stateless — сам истечёт)."""
-    response.delete_cookie(SESSION_COOKIE, domain=_cookie_domain())
+    clear_session_cookie(response)
     return {"ok": True}
 
 
@@ -148,6 +120,6 @@ async def register(body: RegisterIn, response: Response):
         session.add(user)
         await session.commit()
         await session.refresh(user)
-        _set_session_cookie(response, user)
+        set_session_cookie(response, user)
         logger.info("Radar user registered: %s", user.login)
         return {"ok": True, "role": user.role, "login": user.login}
