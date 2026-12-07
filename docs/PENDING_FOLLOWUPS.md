@@ -137,6 +137,7 @@
 
 ## 🟡 Техдолги
 
+- **P292** [🟡 Сетевая перепроверка доноров: 88 «чужаков», четверть — ложные срабатывания по названию](pending/P292-setevaya-pereproverka-donorov-chuzhih-rayonov.md) · `⏱ 2026-12-07 · snooze 0 · fresh`
 - **P283** [🟡 Не-дефолтные настройки боевой машины живут вне git — `config/local-stand.env` не в репозитории](pending/P283-nedefolnye-nastroyki-mashiny-zhivut-vne-git.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P282** [🟡 Замер витрины через .NET даёт ложный отказ — юникод-хост не матчится punycode](pending/P282-zamer-vitriny-cherez-net-dajot-lozhnyy-otkaz.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
 - **P279** [🟡 Комментарии к постам: community-токен не умеет wall.get — каждый чек сперва падает с кодом 27](pending/P279-community-token-ne-umeet-wall-get.md) · `⏱ 2026-12-02 · snooze 0 · fresh`

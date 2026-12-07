@@ -252,40 +252,81 @@ async def _digest_for_region(
     )
     cursor_lips, _ = build_region_dedup_sets(work_tables)
 
-    posts = await daily_digest.collect_candidates(
+    # 1. ПУЛ кандидатов дня — ДО разбора источников: нужен полный список
+    #    владельцев, чтобы понять, чьи посты выбрасывать, а не «чьи попались
+    #    в первых пяти». Пул — надмножество того, что попадёт в сборник.
+    _pool = await daily_digest.collect_candidate_pool(
         session, region.code, since=since, exclude_lips=cursor_lips
+    )
+    _photo_pool = await daily_digest.collect_photo_candidate_pool(
+        session, region.code, since=since, exclude_lips=cursor_lips
+    )
+
+    # 2. Разбор источников: чужие выбрасываем (заказ владельца 06.12).
+    #    «Не знаю» остаётся: район неизвестен ≠ «чужая» (ADR-0011, поправка
+    #    29.11). Публикация из чужого района не идёт ни в сборник, ни в ленту.
+    _banned_owners: set = set()
+    _source_notes: Dict[str, str] = {}
+    _mark_foreign = None
+    try:
+        from modules.region_locality import decide_sources, foreign_owner_keys, mark_foreign_source
+        from modules.vk_monitor.vk_client import VKClient
+        from modules.vk_token_router import pick_healthy_read_token
+
+        _cand = await pick_healthy_read_token(session)
+        if _cand:
+            _owner_ids = [
+                int(p.get("owner_id") or 0)
+                for p in list(_pool) + list(_photo_pool)
+                if int(p.get("owner_id") or 0)
+            ]
+            _decisions = await decide_sources(
+                session,
+                VKClient(token=_cand.token).api_call,
+                region.code,
+                _owner_ids,
+            )
+            _banned_owners = foreign_owner_keys(_decisions)
+            _source_notes = {
+                key: d.note for key, d in _decisions.items() if d.note and d.publishable
+            }
+            _mark_foreign = mark_foreign_source
+            if _banned_owners:
+                logger.info(
+                    "daily digest: регион=%s выбрасываем чужих источников: %s",
+                    region.code,
+                    ", ".join(sorted(_banned_owners)),
+                )
+    except Exception:  # pragma: no cover - разбор не валит сборник
+        logger.debug("daily digest: разбор источников не удался", exc_info=True)
+
+    posts = await daily_digest.collect_candidates(
+        session,
+        region.code,
+        since=since,
+        exclude_lips=cursor_lips,
+        exclude_owner_ids=_banned_owners,
     )
     # Посты без текста, но с фото: в сборнике они живут картинкой (решение
     # владельца 03.11). Строк в тексте не добавляют — иначе поехала бы
     # привязка «пункт ↔ источник» в фактчеке.
     photo_candidates = await daily_digest.collect_photo_candidates(
-        session, region.code, since=since, exclude_lips=cursor_lips
+        session,
+        region.code,
+        since=since,
+        exclude_lips=cursor_lips,
+        exclude_owner_ids=_banned_owners,
     )
     if len(posts) < daily_digest.MIN_ITEMS:
         logger.info("daily digest: регион=%s кандидатов=%d — пропуск", region.code, len(posts))
         return {"region": region.code, "skipped": f"candidates={len(posts)}"}
 
     names = await _source_names(session, list(posts) + list(photo_candidates))
-    # Пометка «не из нашего района» (P229) — и в сборнике: источник из чужого
-    # района должен быть виден читателю как чужой, а не выглядеть местным.
-    try:
-        from modules.region_locality import annotate_outside_sources, mark_foreign_source
-        from modules.vk_monitor.vk_client import VKClient
-        from modules.vk_token_router import pick_healthy_read_token
-
-        _cand = await pick_healthy_read_token(session)
-        if _cand:
-            _notes = await annotate_outside_sources(
-                session,
-                VKClient(token=_cand.token).api_call,
-                region.code,
-                [int(p.get("owner_id") or 0) for p in list(posts) + list(photo_candidates)],
-                names,
-            )
-            for _key, _note in _notes.items():
-                names[_key] = mark_foreign_source(str(names.get(_key) or ""), _note)
-    except Exception:  # pragma: no cover - пометка не валит сборник
-        logger.debug("daily digest: пометка «не из нашего района» не удалась", exc_info=True)
+    # Пометка «не из нашего района» — для источника, который ОСТАЛСЯ (свой донор
+    # с чужим адресом в VK): читателю видно, что материал не местный.
+    for _key, _note in _source_notes.items():
+        if _key in names and _mark_foreign is not None:
+            names[_key] = _mark_foreign(str(names.get(_key) or ""), _note)
     theme_tags, local_hashtag = resolve_bulletin_hashtags(region_config, DIGEST_THEME, region)
     try:
         configured_max = int(getattr(region_config, "text_post_maxsize_simbols", 0) or 0)

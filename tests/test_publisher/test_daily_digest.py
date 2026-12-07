@@ -799,6 +799,126 @@ async def test_photo_candidates_default_window_is_moscow_day(db_session):
     ], "в окно московских суток попал пост вчерашнего дня"
 
 
+# ───────── чужие источники в сборнике (P292) ─────────
+
+
+@pytest.mark.asyncio
+async def test_collect_drops_posts_of_banned_owner(db_session):
+    """Пост источника, которому публиковаться нельзя, в сборник не идёт."""
+    _add(db_session, "100_1", text=f"Своя новость. {TEXT}")
+    _add(db_session, "222_1", text=f"Новость чужого района. {TEXT}")
+    await db_session.commit()
+
+    posts = await daily_digest.collect_candidates(
+        db_session, "mi", since=_window(), exclude_owner_ids={"222"}
+    )
+
+    lips = [p["lip"] for p in posts]
+    assert "222_1" not in lips, "чужой источник в сборник не попадает"
+    assert "100_1" in lips
+
+
+@pytest.mark.asyncio
+async def test_collect_drops_banned_owner_before_ranking(db_session):
+    """Отсев идёт ДО ранжирования: иначе чужой пост занял бы место в сборнике.
+
+    Без отсева до ранжирования в сборник вышел бы пункт из трёх вместо пяти:
+    чужой пост забрал место, а своего материала не осталось.
+    """
+    for index in range(6):
+        _add(
+            db_session,
+            f"100_{index}",
+            text=f"Событие номер {index}. {TEXT}",
+            hours_ago=index + 1,
+            views=900 - index,
+        )
+    _add(
+        db_session,
+        "222_1",
+        text=f"Самый свежий и самый популярный чужой пост. {TEXT}",
+        hours_ago=0,
+        views=9999,
+    )
+    await db_session.commit()
+
+    posts = await daily_digest.collect_candidates(
+        db_session, "mi", since=_window(), limit=5, exclude_owner_ids={"222"}
+    )
+
+    assert len(posts) == 5, "своих пунктов должно остаться пять"
+    assert all(p["lip"] != "222_1" for p in posts)
+
+
+@pytest.mark.asyncio
+async def test_collect_photo_candidates_drops_banned_owner(db_session):
+    """Фото чужого района в сборник района тоже не место."""
+    _add(
+        db_session,
+        "100_1",
+        text=None,
+        media=[{"type": "photo", "url": "https://cdn/ours.jpg"}],
+    )
+    _add(
+        db_session,
+        "222_1",
+        text=None,
+        media=[{"type": "photo", "url": "https://cdn/theirs.jpg"}],
+    )
+    await db_session.commit()
+
+    photos = await daily_digest.collect_photo_candidates(
+        db_session, "mi", since=_window(), exclude_owner_ids={"222"}
+    )
+
+    urls = [p["photo_url"] for p in photos]
+    assert urls == ["https://cdn/ours.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_candidate_pool_is_bigger_than_the_digest(db_session):
+    """Пул — надмножество сборника: разбирать надо всех, а не первых пятерых.
+
+    Иначе чужой пост, стоящий за пределами отобранного, ушёл бы в сборник
+    раньше, чем мы узнали бы, что он чужой.
+    """
+    for index in range(10):
+        _add(
+            db_session,
+            f"100_{index}",
+            text=f"Событие номер {index}. {TEXT}",
+            hours_ago=index + 1,
+        )
+    await db_session.commit()
+
+    pool = await daily_digest.collect_candidate_pool(db_session, "mi", since=_window())
+    posts = await daily_digest.collect_candidates(db_session, "mi", since=_window())
+
+    assert len(pool) == 10
+    assert len(posts) <= daily_digest.MAX_ITEMS
+    assert {p["lip"] for p in posts} <= {p["lip"] for p in pool}
+
+
+@pytest.mark.asyncio
+async def test_candidate_pool_keeps_same_text_from_two_owners(db_session):
+    """Пул не дедуплицирует текст: два владельца — два разных источника.
+
+    С дедупликацией второй (свой) источник исчез бы из разбора только потому,
+    что чужой был моложе, — и чужой пост занял бы место в сборнике.
+    """
+    _add(db_session, "222_1", text=TEXT, hours_ago=1)
+    _add(db_session, "100_1", text=TEXT, hours_ago=2)
+    await db_session.commit()
+
+    pool = await daily_digest.collect_candidate_pool(db_session, "mi", since=_window())
+    posts = await daily_digest.collect_candidates(
+        db_session, "mi", since=_window(), exclude_owner_ids={"222"}
+    )
+
+    assert {p["owner_id"] for p in pool} == {222, 100}
+    assert [p["lip"] for p in posts] == ["100_1"]
+
+
 def test_items_prompt_caps_long_sources():
     """Длинный исходник в промпт не тащим: агент на нём не укладывается в шаги.
 
