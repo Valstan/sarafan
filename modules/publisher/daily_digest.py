@@ -69,6 +69,12 @@ MAX_DIGEST_PHOTOS = 10
 #: никакого другого представления, кроме самой картинки.
 MAX_DIGEST_ITEM_PHOTOS = 3
 
+#: Сколько строк журнала сбора просматриваем, когда собираем ПУЛ источников.
+#: Пул нужен целиком: чужой пост, стоящий за пределами первых пяти, тоже
+#: должен быть узнан — иначе он спокойно займёт место в сборнике раньше, чем
+#: мы узнаем, что он чужой.
+POOL_SCAN_LIMIT = 500
+
 
 def _rating(row: Any) -> float:
     """Рейтинг поста ТЕМ ЖЕ ``post_rating``, что у ленты и квот тем.
@@ -237,27 +243,22 @@ def _first_photo_url(media: Any) -> str:
     return ""
 
 
-async def collect_candidates(
+async def _candidate_rows(
     session: Any,
     region_code: str,
     *,
-    since: Optional[datetime] = None,
-    limit: int = DEFAULT_ITEMS,
-    exclude_lips: Iterable[str] = (),
-) -> List[Dict[str, Any]]:
-    """Посты дня, прошедшие фильтр и не опубликованные — от рейтинговых.
+    since: datetime,
+    scan_limit: int,
+) -> List[Any]:
+    """Сырые строки журнала сбора: посты дня, прошедшие фильтр и не опубликованные.
 
-    ``exclude_lips`` — курсор дедупа (``work_tables.lip``): пост мог выйти до
-    появления журнала публикаций или быть помеченным вручную, и повторять его
-    в сборнике нельзя.
+    Общая часть для отбора кандидатов и для сбора пула источников: разница
+    только в окне просмотра, а условия выборки должны быть одни и те же —
+    иначе пул разбирал бы не те посты, что попадают в сборник.
     """
     from sqlalchemy import exists, func, select
 
     from database.models_extended import CollectedPostAudit, PublishedPost
-
-    since = since or day_start_utc()
-    limit = max(MIN_ITEMS, min(int(limit or DEFAULT_ITEMS), MAX_ITEMS))
-    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
 
     already_published = exists().where(
         PublishedPost.lip == CollectedPostAudit.lip,
@@ -278,9 +279,37 @@ async def collect_candidates(
             ~already_published,
         )
         .order_by(CollectedPostAudit.collected_at.desc())
-        .limit(limit * 20)
+        .limit(scan_limit)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def collect_candidates(
+    session: Any,
+    region_code: str,
+    *,
+    since: Optional[datetime] = None,
+    limit: int = DEFAULT_ITEMS,
+    exclude_lips: Iterable[str] = (),
+    exclude_owner_ids: Iterable[str] = (),
+) -> List[Dict[str, Any]]:
+    """Посты дня, прошедшие фильтр и не опубликованные — от рейтинговых.
+
+    ``exclude_lips`` — курсор дедупа (``work_tables.lip``): пост мог выйти до
+    появления журнала публикаций или быть помеченным вручную, и повторять его
+    в сборнике нельзя.
+
+    ``exclude_owner_ids`` — ключи источников, которым публиковаться нельзя
+    (``str(abs(owner_id))``; разбор — ``modules.region_locality.decide_sources``).
+    Отсев идёт **до ранжирования**: иначе чужой пост занял бы место в сборнике,
+    и вышел бы сборник из трёх пунктов вместо пяти.
+    """
+    since = since or day_start_utc()
+    limit = max(MIN_ITEMS, min(int(limit or DEFAULT_ITEMS), MAX_ITEMS))
+    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
+    banned_owners = {str(o) for o in exclude_owner_ids or () if str(o or "").strip()}
+
+    rows = await _candidate_rows(session, region_code, since=since, scan_limit=limit * 20)
 
     candidates: List[Dict[str, Any]] = []
     seen_texts = set()
@@ -288,6 +317,9 @@ async def collect_candidates(
         lip = str(getattr(row, "lip", "") or "")
         text = str(getattr(row, "post_text", "") or "").strip()
         if not lip or not text or lip in excluded:
+            continue
+        owner_id = _owner_id_from_lip(lip)
+        if str(abs(owner_id)) in banned_owners:
             continue
         key = _normalize_for_dedupe(text)
         if key and key in seen_texts:
@@ -298,7 +330,7 @@ async def collect_candidates(
             {
                 "lip": lip,
                 "text": text,
-                "owner_id": _owner_id_from_lip(lip),
+                "owner_id": owner_id,
                 "collected_at": getattr(row, "collected_at", None),
                 "score": _rating(row),
                 "theme": getattr(row, "theme", None),
@@ -326,39 +358,62 @@ async def collect_candidates(
     return ordered[:limit]
 
 
-async def collect_photo_candidates(
+async def collect_candidate_pool(
     session: Any,
     region_code: str,
     *,
     since: Optional[datetime] = None,
-    limit: int = MAX_DIGEST_PHOTOS,
     exclude_lips: Iterable[str] = (),
 ) -> List[Dict[str, Any]]:
-    """Посты дня **без текста**, но с фотографией.
+    """ПУЛ кандидатов дня: все посты, без ранжирования и без обрезки.
 
-    Текста у них нет — пересказывать нечего, а голая ссылка на источник
-    запрещена (ADR-0012, «нет текста — нет пункта»). Поэтому они не пункты
-    сборника, а фотографии: строки в тексте не появляется, и привязка
-    «пункт ↔ источник» в фактчеке не сдвигается. Решение владельца 03.11:
-    «только фото, без строк в тексте».
+    Нужен, чтобы разобрать источники **всех** кандидатов, а не только тех,
+    кто попал в первые пять: иначе чужой пост, занявший место, ушёл бы в
+    сборник раньше, чем мы узнали бы, что он чужой.
 
-    Это самый вымирающий материал: пост без текста не может выйти в ленту
-    (нечего публиковать), а до 02.11 не попадал и в сборник. Замер 03.11 по
-    журналу сбора за сутки: 247 таких постов на 72 района (3–14 на район).
+    Текстовая дедупликация здесь НЕ делается: одинаковый текст у двух
+    источников — это два разных владельца, и второй не должен исчезнуть
+    из разбора только потому, что первый был моложе.
 
-    Ранжирование — тем же ``post_rating``, что у пунктов: заказ владельца
-    22.09 — «самые популярные из оставшихся».
+    Пул — **надмножество** того, что попадёт в сборник: те же условия
+    выборки, то же окно, только без ранжирования и обрезки.
     """
+    since = since or day_start_utc()
+    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
+    rows = await _candidate_rows(session, region_code, since=since, scan_limit=POOL_SCAN_LIMIT)
+
+    pool: List[Dict[str, Any]] = []
+    for row in rows:
+        lip = str(getattr(row, "lip", "") or "")
+        text = str(getattr(row, "post_text", "") or "").strip()
+        if not lip or not text or lip in excluded:
+            continue
+        pool.append(
+            {
+                "lip": lip,
+                "text": text,
+                "owner_id": _owner_id_from_lip(lip),
+                "collected_at": getattr(row, "collected_at", None),
+                "score": _rating(row),
+                "theme": getattr(row, "theme", None),
+                "photo_url": _first_photo_url(getattr(row, "media", None)),
+            }
+        )
+    return pool
+
+
+async def _photo_rows(
+    session: Any,
+    region_code: str,
+    *,
+    since: datetime,
+    scan_limit: int,
+) -> List[Any]:
+    """Сырые строки журнала сбора: посты дня без текста, но с фотографией."""
     from sqlalchemy import exists, func, select
 
     from database.models_extended import CollectedPostAudit, PublishedPost
 
-    since = since or day_start_utc()
-    limit = max(0, min(int(limit or 0), MAX_DIGEST_PHOTOS))
-    if limit <= 0:
-        return []
-
-    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
     already_published = exists().where(
         PublishedPost.lip == CollectedPostAudit.lip,
         PublishedPost.region_code == region_code,
@@ -375,14 +430,54 @@ async def collect_photo_candidates(
             ~already_published,
         )
         .order_by(CollectedPostAudit.collected_at.desc())
-        .limit(limit * 20)
+        .limit(scan_limit)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def collect_photo_candidates(
+    session: Any,
+    region_code: str,
+    *,
+    since: Optional[datetime] = None,
+    limit: int = MAX_DIGEST_PHOTOS,
+    exclude_lips: Iterable[str] = (),
+    exclude_owner_ids: Iterable[str] = (),
+) -> List[Dict[str, Any]]:
+    """Посты дня **без текста**, но с фотографией.
+
+    Текста у них нет — пересказывать нечего, а голая ссылка на источник
+    запрещена (ADR-0012, «нет текста — нет пункта»). Поэтому они не пункты
+    сборника, а фотографии: строки в тексте не появляется, и привязка
+    «пункт ↔ источник» в фактчеке не сдвигается. Решение владельца 03.11:
+    «только фото, без строк в тексте».
+
+    Это самый вымирающий материал: пост без текста не может выйти в ленту
+    (нечего публиковать), а до 02.11 не попадал и в сборник. Замер 03.11 по
+    журналу сбора за сутки: 247 таких постов на 72 района (3–14 на район).
+
+    Ранжирование — тем же ``post_rating``, что у пунктов: заказ владельца
+    22.09 — «самые популярные из оставшихся».
+
+    ``exclude_owner_ids`` — те же чужие источники, что и у пунктов: фото
+    из другого района в сборнику района тоже не место.
+    """
+    since = since or day_start_utc()
+    limit = max(0, min(int(limit or 0), MAX_DIGEST_PHOTOS))
+    if limit <= 0:
+        return []
+
+    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
+    banned_owners = {str(o) for o in exclude_owner_ids or () if str(o or "").strip()}
+    rows = await _photo_rows(session, region_code, since=since, scan_limit=limit * 20)
 
     out: List[Dict[str, Any]] = []
     for row in rows:
         lip = str(getattr(row, "lip", "") or "")
         if not lip or lip in excluded:
+            continue
+        owner_id = _owner_id_from_lip(lip)
+        if str(abs(owner_id)) in banned_owners:
             continue
         url = _first_photo_url(getattr(row, "media", None))
         if not url:
@@ -390,7 +485,7 @@ async def collect_photo_candidates(
         out.append(
             {
                 "lip": lip,
-                "owner_id": _owner_id_from_lip(lip),
+                "owner_id": owner_id,
                 "photo_url": url,
                 "collected_at": getattr(row, "collected_at", None),
                 "score": _rating(row),
@@ -401,6 +496,42 @@ async def collect_photo_candidates(
         key=lambda p: (p.get("score") or 0, p.get("collected_at") or datetime.min), reverse=True
     )
     return out[:limit]
+
+
+async def collect_photo_candidate_pool(
+    session: Any,
+    region_code: str,
+    *,
+    since: Optional[datetime] = None,
+    exclude_lips: Iterable[str] = (),
+) -> List[Dict[str, Any]]:
+    """ПУЛ фото-кандидатов дня: все фото-only посты без обрезки.
+
+    Смысл тот же, что у ``collect_candidate_pool``: разбирать надо всех
+    владельцев фото, а не только тех, чьё фото попало в первые десять.
+    """
+    since = since or day_start_utc()
+    excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
+    rows = await _photo_rows(session, region_code, since=since, scan_limit=POOL_SCAN_LIMIT)
+
+    pool: List[Dict[str, Any]] = []
+    for row in rows:
+        lip = str(getattr(row, "lip", "") or "")
+        if not lip or lip in excluded:
+            continue
+        url = _first_photo_url(getattr(row, "media", None))
+        if not url:
+            continue
+        pool.append(
+            {
+                "lip": lip,
+                "owner_id": _owner_id_from_lip(lip),
+                "photo_url": url,
+                "collected_at": getattr(row, "collected_at", None),
+                "score": _rating(row),
+            }
+        )
+    return pool
 
 
 def clean_item(raw: str) -> str:

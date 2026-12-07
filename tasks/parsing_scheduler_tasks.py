@@ -505,6 +505,54 @@ def parse_and_publish_theme(
             parser.release_wave_state()
             del region_lips, region_hashes, skipped_lips
 
+            # 5a. Разбор источников (заказ владельца 06.12): материал из чужого
+            #     района не идёт ни в ленту, ни в вечерний сборник.
+            #
+            #     Отсев — ДО отбора постов (5c) и до пересказа (7.4): иначе
+            #     чужой пост занял бы место в сводке, а наш материал отбора не
+            #     получил бы. Якорь — наш активный пул: донор района, даже с
+            #     чужим адресом в VK, остаётся своим (ему достаётся пометка
+            #     «не из нашего района», а не выбрасывание).
+            #
+            #     Отказ VK — волна идёт как была: лента не должна вставать из-за
+            #     разбора источников.
+            _source_notes: Dict[str, str] = {}
+            try:
+                from modules.region_locality import (
+                    decide_sources,
+                    filter_posts_by_decisions,
+                    foreign_owner_keys,
+                )
+
+                _owner_ids = [
+                    int(p.get("owner_id", p.get("from_id", 0)) or 0)
+                    for p in posts
+                    if int(p.get("owner_id", p.get("from_id", 0)) or 0) != 0
+                ]
+                _decisions = await decide_sources(
+                    session,
+                    vk_client.api_call,
+                    region_code,
+                    _owner_ids,
+                )
+                _banned = foreign_owner_keys(_decisions)
+                if _banned:
+                    _before = len(posts)
+                    posts = filter_posts_by_decisions(posts, _decisions)
+                    parser_stats["posts_filtered_foreign_source"] = _before - len(posts)
+                    logger.info(
+                        "Разбор источников (%s/%s): убрано %d постов из чужих районов (%s)",
+                        region_code,
+                        theme,
+                        _before - len(posts),
+                        ", ".join(sorted(_banned)),
+                    )
+                _source_notes = {
+                    key: d.note for key, d in _decisions.items() if d.note and d.publishable
+                }
+            except Exception:  # pragma: no cover - разбор не валит волну
+                logger.warning("разбор источников не удался — волна идёт как была", exc_info=True)
+
             # 5b. Нейро-фильтр ВНУТРИ волны (заказ владельца 2026-08-19).
             #     `blocked_lips` выше применяет вердикты, вынесенные РАНЬШЕ, а по
             #     свежесобранным постам их не бывает по построению: волна сама их
@@ -703,30 +751,19 @@ def parse_and_publish_theme(
             # как местный (жалоба владельца 28.11: «Стрельский Дом культуры» из
             # Вадского района в ленте Опаринского). Пометку получают только те
             # источники, чей район известен и отличается от нашего: «не знаю» —
-            # не повод написать «не из нашего района». Отказ VK — волна идёт
-            # дальше (подпись не точка отказа).
+            # не повод написать «не из нашего района».
+            #
+            # Пометку вешает ТОТ ЖЕ разбор, что и отсев (5a): он и назвал
+            # район источника, и решил, кому публиковаться. Свой второй
+            # запрос в VK не нужен — а волна идёт 26 раз в сутки.
             try:
-                from modules.region_locality import annotate_outside_sources, mark_foreign_source
+                from modules.region_locality import mark_foreign_source
 
-                _wave_posts = (
-                    list(regular_posts)
-                    + ([headliner_post] if headliner_post else [])
-                    + list(mourning_posts or [])
-                )
-                _owner_ids = [
-                    int(p.get("owner_id", p.get("from_id", 0)) or 0)
-                    for p in _wave_posts
-                    if int(p.get("owner_id", p.get("from_id", 0)) or 0) != 0
-                ]
-                _notes = await annotate_outside_sources(
-                    session,
-                    vk_client.api_call,
-                    region_code,
-                    _owner_ids,
-                    group_names,
-                )
-                for _key, _note in _notes.items():
-                    group_names[_key] = mark_foreign_source(str(group_names.get(_key) or ""), _note)
+                for _key, _note in _source_notes.items():
+                    if _key in group_names:
+                        group_names[_key] = mark_foreign_source(
+                            str(group_names.get(_key) or ""), _note
+                        )
             except Exception:  # pragma: no cover - пометка не валит волну
                 logger.debug("outside source marks failed", exc_info=True)
 

@@ -65,7 +65,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from utils.post_utils import FOREIGN_SOURCE_NOTE
 
@@ -1019,6 +1019,14 @@ async def audit_region_donors(
                 continue
             gid = abs(int(row.vk_id or 0))
             info = group_infos.get(gid, {})
+            # Имя — ОФИЦИАЛЬНОЕ, из VK. Публикация подписывает источник именно
+            # им (ADR-0011), и судить его надо тем же: имя в базе стареет
+            # (группа переименовалась), и по старому имени чужак выглядит
+            # своим. Ровно этим объяснялось слепое место перепроверки: группа
+            # «ОБЪЯВЛЕНИЯ г МАЛМЫЖ» в базе — на самом деле «ОБЪЯВЛЕНИЯ НОЛИНСК
+            # КИР ОБЛ», и пул объявлял её «своей».
+            official_name = " ".join(str(info.get("name") or "").split())
+            db_name = str(row.name or "")
             place = await asyncio.to_thread(group_place, api_call, info) if info else VKPlace()
             verdict = classify_group(
                 place,
@@ -1026,7 +1034,7 @@ async def audit_region_donors(
                 own_region_id=int(region.id),
                 region_ids_by_code=region_ids_by_code,
                 locality_index=locality_index,
-                group_name=str(row.name or ""),
+                group_name=official_name or db_name,
                 group_description=str(info.get("description") or ""),
                 district_markers=markers,
                 area_markers=area_markers,
@@ -1035,7 +1043,8 @@ async def audit_region_donors(
                 {
                     "row_id": int(row.id),
                     "vk_id": gid,
-                    "name": str(row.name or ""),
+                    "name": db_name,
+                    "official_name": official_name,
                     "category": str(row.category or ""),
                     "is_active": bool(row.is_active),
                     "verdict": verdict.verdict,
@@ -1138,22 +1147,77 @@ async def classify_candidates(
     return out
 
 
-async def annotate_outside_sources(
+async def _region_configs(session: Any) -> Dict[str, Any]:
+    from sqlalchemy import select
+
+    from database.models_extended import RegionConfig
+
+    return {
+        str(c.region_code): c for c in (await session.execute(select(RegionConfig))).scalars().all()
+    }
+
+
+# ---------------------------------------------------------------------------
+# Разбор источников публикации: чужой район — не публикуем (P292)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceDecision:
+    """Решение по одному источнику: публикуем или выбрасываем.
+
+    ``verdict`` — разбор места источника (``own`` / ``foreign`` / ``unknown``).
+    ``publishable`` — можно ли публиковать его посты в этом регионе.
+    ``note`` — пометка «не из нашего района (…)» для источника, который остаётся.
+
+    **Якорь — наш собственный пул.** Источник, который стоит в пуле этого
+    региона, своим по определению: в пул его завёл человек. Ошибка в городе
+    VK у такого источника (а такие есть: «Мелетский сельский дом культуры» с
+    городом Казань, «Памятные даты военной истории» с городом Москва) — это
+    ошибка данных, а не повод молча выкинуть местный материал. Решать её
+    должен человек — через перепроверку пула.
+
+    **Вне пула — только наш.** Такой источник попал в регион не сам: его принёс
+    репост нашего донора, и разборщик развернул репост к оригиналу
+    (``utils/post_utils.clear_copy_history``), из-за чего владельцем поста стал
+    чужой автор («СВОи СТИХИ», Коломна). Таких авторов нет ни в одном пуле,
+    поэтому проверка пуля их не видит вовсе — и «свой» по названию их не
+    спасает: автор из другого района.
+
+    **«Не знаю» — не «чужая».** Район неизвестен ⇒ публикуем: пометка
+    «не из нашего района» была бы враньём читателю (ADR-0011, поправка
+    29.11), а молчаливое выбрасывание отняло бы у района его материал.
+    """
+
+    owner_key: str
+    verdict: str
+    publishable: bool
+    district: str = ""
+    reason: str = ""
+    evidence: str = ""
+    from_pool: bool = False
+    in_pool_region: str = ""
+    official_name: str = ""
+    note: str = ""
+
+
+async def decide_sources(
     session: Any,
     api_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]],
     region_code: str,
     owner_ids: Sequence[int],
     names: Optional[Dict[str, str]] = None,
-) -> Dict[str, str]:
-    """Пометки «не из нашего района» для источников публикации.
+) -> Dict[str, SourceDecision]:
+    """Разобрать источники публикации региона: кому можно публиковаться.
 
-    Возвращает ``{ключ источника: пометка}`` — ключи те же, что у ``group_names``
-    в волне (``str(abs(owner_id))``). Источник, чей район известен и отличается от
-    нашего, получает пометку **всегда**: иначе материал из чужого района
-    выглядит в ленте как местный (жалоба владельца 28.11).
+    Возвращает ``{ключ источника: SourceDecision}``. Ключи те же, что у
+    ``group_names`` в волне (``str(abs(owner_id))``).
 
-    Пометку получают только те, чей район известен и чужой. «Не знаю» — не
-    повод написать «не из нашего района»: это было бы враньё читателю.
+    **Название берётся официальное, из VK.** Публикация подписывает источник
+    официальным именем (ADR-0011), и судить его надо тем же: в базе имя
+    стареет (группа переименовалась), и по старому имени чужой источник
+    выглядит своим. Отсюда и слепое место перепроверки пула: она судила по
+    ``communities.name`` и потому объявила нолинскую группу «своей».
     """
     names = names or {}
     if api_call is None:
@@ -1161,7 +1225,7 @@ async def annotate_outside_sources(
 
     from sqlalchemy import select
 
-    from database.models import Region
+    from database.models import Community, Region
     from modules.donor_triage import build_locality_index
 
     region = (
@@ -1182,53 +1246,124 @@ async def annotate_outside_sources(
     if not wanted:
         return {}
 
+    # Официальные имена из VK: судить источник надо тем же именем, каким его
+    # подписывает публикация.
     infos: Dict[int, Dict[str, Any]] = {}
+    vk_names: Dict[int, str] = {}
     for start in range(0, len(wanted), 150):
         chunk = wanted[start : start + 150]
         try:
             response = await asyncio.to_thread(
                 api_call,
                 "groups.getById",
-                {"group_ids": ",".join(str(i) for i in chunk), "fields": "city,description"},
+                {
+                    "group_ids": ",".join(str(i) for i in chunk),
+                    "fields": "city,description",
+                },
             )
-        except Exception as exc:  # noqa: BLE001 — без VK пометок не будет
-            logger.warning("groups.getById (пометки источника) не удался: %s", exc)
+        except Exception as exc:  # noqa: BLE001 — без VK разбора не будет
+            logger.warning("groups.getById (разбор источников) не удался: %s", exc)
             continue
         for item in _payload_rows(response):
             try:
                 gid = abs(int(item.get("id") or 0))
             except (TypeError, ValueError):
                 continue
-            if gid:
-                infos[gid] = item
+            if not gid:
+                continue
+            infos[gid] = item
+            official = " ".join(str(item.get("name") or "").split())
+            if official:
+                vk_names[gid] = official
 
-    out: Dict[str, str] = {}
+    # Наш пул: в каких регионах группа стоит активным донором. Группа может
+    # стоять в нескольких регионах сразу (P236) — поэтому множество, а не один.
+    pool_rows = (
+        await session.execute(
+            select(Community.vk_id, Community.region_id).where(Community.is_active.is_(True))
+        )
+    ).all()
+    pool_regions_of: Dict[int, Set[int]] = {}
+    for vk_id, region_id in pool_rows:
+        try:
+            pool_regions_of.setdefault(abs(int(vk_id)), set()).add(int(region_id))
+        except (TypeError, ValueError):
+            continue
+
+    out: Dict[str, SourceDecision] = {}
     for gid, info in infos.items():
         place = await asyncio.to_thread(group_place, api_call, info)
+        official_name = vk_names.get(gid, "")
+        group_name = official_name or names.get(str(gid)) or str(info.get("name") or "")
         verdict = classify_group(
             place,
             own=own,
             own_region_id=int(region.id),
             region_ids_by_code=region_ids_by_code,
             locality_index=locality_index,
-            group_name=str(names.get(str(gid)) or info.get("name") or ""),
+            group_name=group_name,
             group_description=str(info.get("description") or ""),
             district_markers=markers,
             area_markers=area_markers,
         )
-        if verdict.is_foreign:
+        pool_regions = pool_regions_of.get(gid, set())
+        from_pool = int(region.id) in pool_regions
+        in_pool_region = ",".join(
+            sorted(code for code, rid in region_ids_by_code.items() if rid in pool_regions)
+        )
+
+        # Чужой район выбрасываем, только если источник НЕ наш активный донор:
+        # свой донор — решение человека, и ошибка в городе VK у него не должна
+        # молча отнять у района материал.
+        publishable = not (verdict.verdict == VERDICT_FOREIGN and not from_pool)
+        note = ""
+        if verdict.verdict == VERDICT_FOREIGN and publishable:
             note = FOREIGN_SOURCE_NOTE
             if verdict.district:
                 note = "%s (%s)" % (note, verdict.district)
-            out[str(gid)] = note
+        out[str(gid)] = SourceDecision(
+            owner_key=str(gid),
+            verdict=verdict.verdict,
+            publishable=publishable,
+            district=verdict.district,
+            reason=verdict.reason,
+            evidence=verdict.evidence,
+            from_pool=from_pool,
+            in_pool_region=in_pool_region,
+            official_name=official_name,
+            note=note,
+        )
     return out
 
 
-async def _region_configs(session: Any) -> Dict[str, Any]:
-    from sqlalchemy import select
+def foreign_owner_keys(decisions: Dict[str, SourceDecision]) -> Set[str]:
+    """Ключи источников, которым публиковаться нельзя."""
+    return {key for key, d in decisions.items() if not d.publishable}
 
-    from database.models_extended import RegionConfig
 
-    return {
-        str(c.region_code): c for c in (await session.execute(select(RegionConfig))).scalars().all()
-    }
+def filter_posts_by_decisions(
+    posts: Sequence[Dict[str, Any]],
+    decisions: Dict[str, SourceDecision],
+) -> List[Dict[str, Any]]:
+    """Оставить посты, чьи источники публиковаться могут.
+
+    Ключ источника — ``str(abs(owner_id))``, как в ``decide_sources`` и в
+    ``group_names`` волны. Пост без владельца (личная страница) остаётся:
+    его нечем судить, и выбрасывать неизвестное — не значит выбрасывать
+    половину ленты.
+
+    Отсев идёт **до** отбора постов: иначе чужой пост занял бы место, а наш
+    материал отбора не получил бы.
+    """
+    banned = foreign_owner_keys(decisions)
+    out: List[Dict[str, Any]] = []
+    for post in posts or []:
+        raw = post.get("owner_id", post.get("from_id", 0)) or 0
+        try:
+            key = str(abs(int(raw)))
+        except (TypeError, ValueError):
+            key = ""
+        if key and key in banned:
+            continue
+        out.append(post)
+    return out
