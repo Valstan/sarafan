@@ -54,6 +54,17 @@ if (-not (Test-Path "venv\Scripts\python.exe")) {
     Write-Host "[setup-dev] venv already exists" -ForegroundColor Green
 }
 
+# На Windows `python -m venv` кладёт в Scripts\python.exe не копию
+# интерпретатора, а launcher, который перезапускает базовый python
+# ДОЧЕРНИМ процессом ⇒ каждый юнит даёт два процесса python.exe.
+# Лечится заменой launcher'а настоящим интерпретатором (см. скрипт).
+try {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\fix_venv_launcher.ps1" -VenvPath (Join-Path (Get-Location) "venv")
+}
+catch {
+    Write-Host "[setup-dev] fix_venv_launcher не отработал: $($_.Exception.Message) — процессы будут парами" -ForegroundColor Yellow
+}
+
 Write-Host "[setup-dev] upgrading pip …" -ForegroundColor Cyan
 .\venv\Scripts\python.exe -m pip install --upgrade pip --quiet
 

@@ -35,8 +35,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from modules.classifier.headless import chat
 from modules.classifier.schema import RuleProposal
-from modules.deepseek_client import chat
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +219,13 @@ def distill(
         json_object=True,
         model=model,
         label="distill",
+        # Задание агенту — обязательно: без него модель отвечает «вердиктами
+        # по постам» (дефолтное задание классификатора), а не обобщением.
+        task=(
+            "Обобщи правки оператора в правила классификатора. "
+            "Ответ — только JSON по схеме из системного промпта."
+        ),
+        posts=1,
     )
     usage = result.get("usage") or {}
     tokens = int(usage.get("total_tokens") or 0)

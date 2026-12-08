@@ -1719,6 +1719,19 @@ def record_usage(
     except Exception:  # pragma: no cover — учёт не важнее ответа
         logger.debug("minimax: строка общего журнала не записана", exc_info=True)
 
+    # Отказ — в правила роли («грабли»): та же причина схлопывается в счётчик
+    # встреч, поэтому 11 000 отказов одного вида дают одну запись, а не 11 000.
+    # Пишем только осмысленные отказы (не «пустой промпт» и не квоту аккаунта:
+    # про квоту агент ничего не может решить, это решение оператора).
+    if not ok and label:
+        try:
+            from modules import agent_rules
+
+            if str(reason or "") not in agent_rules.SKIP_REASONS:
+                agent_rules.record_failure(label, reason, detail)
+        except Exception:  # noqa: BLE001 — правила не важнее самого вызова
+            logger.debug("minimax: правило роли не записано", exc_info=True)
+
 
 def _chat_local(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any]:
     """Вызов модели через пул аккаунтов MiniMax Code.
@@ -2583,10 +2596,25 @@ def chat(**kwargs: Any) -> Dict[str, Any]:
     выбирает Карман: он же ведёт статистику и знает, что уже израсходовано.
     Мы активируем выданный аккаунт и работаем на нём. Если ручек нет — работаем
     своим пулом и своей ротацией (как до аренды).
+
+    **Правила роли подмешиваются здесь** (``modules.agent_rules``): это единая
+    точка входа для всех ролей, и тут известна метка роли (``label``). Правки
+    в правилах роли потому и подхватываются агентом в **следующем** вызове,
+    без правок на стороне каждой роли.
     """
     user = str(kwargs.get("user") or "")
     if not user.strip():
         return {"ok": False, "reason": "empty_prompt"}
+
+    kwargs = dict(kwargs)
+    try:
+        from modules import agent_rules
+
+        role = str(kwargs.get("label") or "").strip()
+        if role:
+            kwargs["system"] = agent_rules.apply_to_prompt(str(kwargs.get("system") or ""), role)
+    except Exception:  # noqa: BLE001 — правила не должны ронять вызов
+        logger.warning("minimax: правила роли не подмешаны", exc_info=True)
 
     accounts = discover_accounts()
     lease = karman_minimax.enabled()
