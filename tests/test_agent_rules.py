@@ -138,9 +138,11 @@ def test_prompt_respects_char_limit(learned_dir):
 
 
 def test_all_roles_have_base_files():
-    missing = [
-        role for role in agent_rules.PERMANENT_ROLES if not agent_rules.base_path(role).exists()
-    ]
+    # Проверяем ВСЕ роли, включая разовые: имя файла — это нормализованная
+    # роль ('parity-smoke' -> 'parity_smoke.md'). Ошибка в имени (файл
+    # 'parity-smoke.md' вместо 'parity_smoke.md') молча оставляла роль без
+    # канона — проверили на бою 08.12.2026.
+    missing = [role for role in agent_rules.ALL_ROLES if not agent_rules.base_path(role).exists()]
     assert not missing, "у постоянных ролей есть свой файл правил: %s" % missing
 
 
