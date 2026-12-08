@@ -1125,7 +1125,7 @@ def refresh_post_metrics(hours: int = 0):
 
 
 @app.task(name="tasks.celery_app.distill_classifier_rules")
-def distill_classifier_rules(limit: int = 200, days: int = 30):
+def distill_classifier_rules(limit: int = 200, days: Optional[int] = None):
     """Дистилляция правок оператора в предложения правил — звено 7 (D-024).
 
     Замыкает петлю обучения: правки → обобщённые правила → постулаты → поведение
@@ -1140,14 +1140,21 @@ def distill_classifier_rules(limit: int = 200, days: int = 30):
     потока, который на проде поднят. Условие читалось как развод веток, а работало
     как «всегда включено»: выключить дистилляцию, не выключив фильтр, было нельзя.
     Панель за неделю набрала 8 черновиков, каждый — пересказ утверждённого правила.
+
+    **Окно сырья** (``days``) по умолчанию берётся из
+    ``CLASSIFIER_DISTILL_WINDOW_DAYS`` (``config.classifier``): правки оператора
+    идут волнами, и жёсткие 30 суток оставляли слой ``proposed`` пустым неделями
+    (замер 08.12.2026: последняя правка 06.11, в окне 30 суток — ноль).
     """
     try:
-        from config.classifier import classifier_disabled, distill_enabled
+        from config.classifier import classifier_disabled, distill_enabled, get_distill_window_days
 
         if classifier_disabled():
             return {"status": "skipped:classifier-disabled"}
         if not distill_enabled():
             return {"status": "skipped:distill-off"}
+
+        window_days = int(days) if days else get_distill_window_days()
 
         from modules.classifier import distill as distill_mod
         from modules.classifier import rules
@@ -1160,7 +1167,7 @@ def distill_classifier_rules(limit: int = 200, days: int = 30):
 
             async with AsyncSessionLocal() as session:
                 corrections = await rules.fetch_corrections_for_distill(
-                    session, limit=limit, days=days
+                    session, limit=limit, days=window_days
                 )
                 postulates = await rules.render_effective_postulates(session)
                 run = distill_mod.distill(corrections, postulates=postulates)
