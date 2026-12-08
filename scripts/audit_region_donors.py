@@ -16,6 +16,18 @@
 ``--apply`` выключает (``is_active=False`` + ``disabled_reason``) те строки,
 где вердикт «не его». «Не знаю» не выключается никогда: «не знаю» ≠ «чужая».
 
+**По какому имени судит.** По **официальному имени из VK**, а не по имени в
+базе: публикация подписывает источник официальным именем, и имя в базе стареет
+(группа переименовалась) — по старому имени чужак выглядит своим. Ровно этим
+объяснялось слепое место перепроверки: «ОБЪЯВЛЕНИЯ г МАЛМЫЖ» в базе — на
+самом деле «ОБЪЯВЛЕНИЯ НОЛИНСК КИР ОБЛ».
+
+**Почему ``--apply`` осторожен.** Вердикт по **названию** группы ненадёжен:
+маркеры ловят обычные слова («Совет Старокурмашевского» → «совет»), и в
+сетевом прогоне из 88 «чужаков» четверть оказалась ложными срабатываниями.
+Поэтому ``--apply`` по умолчанию трогает только **городские** вердикты, а
+вердикт по названию требует явного ``--apply-by-name`` и остаётся за человеком.
+
 Запуск (на боевой машине, где живёт env и VK-токен)::
 
     .\\venv\\Scripts\\python.exe scripts\\audit_region_donors.py --region-code oparino,mi
@@ -23,7 +35,8 @@
 
     --region-code КОДЫ   что разбирать (через запятую; по умолчанию — все активные)
     --json               вывод в JSON
-    --apply              выключить доноров с вердиктом «не его»
+    --apply              выключить доноров с вердиктом «не его» (только городские)
+    --apply-by-name      выключать и тех, чей вердикт опирается на название группы
     --reason ПРИЧИНА     disabled_reason для выключаемых (по умолчанию not_local_region)
     --include-inactive   разбирать и выключенные сообщества
 """
@@ -97,6 +110,7 @@ async def _run(
     apply: bool,
     reason: str,
     include_inactive: bool,
+    apply_by_name: bool = False,
 ) -> Dict[str, Any]:
     from sqlalchemy import select
 
@@ -113,13 +127,24 @@ async def _run(
             only_active=not include_inactive,
         )
         written: List[Dict[str, Any]] = []
+        # Вердикт по НАЗВАНИЮ ненадёжен: маркеры ловят обычные слова
+        # («Совет Старокурмашевского» → «совет», «Нижнекамский…» →
+        # «нижнекамский»), и в сетевом прогоне из 88 «чужаков» четверть
+        # оказалась ложными срабатываниями. Поэтому `--apply` по умолчанию
+        # трогает только городские вердикты, а вердикт по названию требует
+        # явного `--apply-by-name` и остаётся за человеком.
+        deferred: List[Dict[str, Any]] = []
         if apply:
-            foreign_ids = [
-                int(e["row_id"])
+            foreign = [
+                e
                 for block in report.get("regions", {}).values()
                 for e in block.get("entries", [])
                 if e.get("verdict") == VERDICT_FOREIGN
             ]
+            foreign_ids = [
+                int(e["row_id"]) for e in foreign if apply_by_name or e.get("evidence") == "city"
+            ]
+            deferred = [e for e in foreign if int(e["row_id"]) not in set(foreign_ids)]
             if foreign_ids:
                 now = datetime.utcnow()
                 rows = list(
@@ -139,7 +164,7 @@ async def _run(
                         }
                     )
                 await session.commit()
-        return {"report": report, "written": written}
+        return {"report": report, "written": written, "deferred": deferred}
 
 
 def _print_text(report: Dict[str, Any], written: List[Dict[str, Any]]) -> None:
@@ -162,15 +187,22 @@ def _print_text(report: Dict[str, Any], written: List[Dict[str, Any]]) -> None:
         for e in block.get("entries", []):
             if e.get("verdict") == VERDICT_OWN:
                 continue
+            _official = str(e.get("official_name") or "")
+            _db = str(e.get("name") or "")
+            # Имя в базе и официальное имя VK — разные строки: судит второе,
+            # показывать надо оба, иначе расхождение выглядит опечаткой.
+            _shown = _official if _official and _official != _db else _db
+            _extra = ("  [в базе: %s]" % _db[:40]) if _official and _official != _db else ""
             print(
-                "   [%-7s] id=%-6d vk=%-12d %-9s %-34s | %s"
+                "   [%-7s] id=%-6d vk=%-12d %-9s %-34s | %s%s"
                 % (
                     _VERDICT_LABEL.get(e.get("verdict"), e.get("verdict")),
                     e["row_id"],
                     e["vk_id"],
                     e["category"],
-                    (e.get("name") or "")[:34],
+                    _shown[:34],
                     e.get("reason") or "",
+                    _extra,
                 )
             )
     if written:
@@ -203,6 +235,14 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="выключить доноров «не его»")
     ap.add_argument("--reason", default=REASON_NOT_LOCAL, help="disabled_reason")
     ap.add_argument("--include-inactive", action="store_true", help="и выключенные")
+    ap.add_argument(
+        "--apply-by-name",
+        action="store_true",
+        help=(
+            "выключать и тех, чей вердикт опирается на НАЗВАНИЕ группы "
+            "(по умолчанию --apply трогает только городские вердикты)"
+        ),
+    )
     args = ap.parse_args()
 
     codes = [c.strip() for c in (args.region_code or "").split(",") if c.strip()]
@@ -216,6 +256,7 @@ def main() -> int:
                 apply=args.apply,
                 reason=args.reason,
                 include_inactive=args.include_inactive,
+                apply_by_name=args.apply_by_name,
             )
         )
     except Exception as exc:  # noqa: BLE001 — CLI-утилита
@@ -226,6 +267,20 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     else:
         _print_text(result["report"], result["written"])
+        if result.get("deferred"):
+            print(
+                "\n[DEFERRED] вердикт по названию — ждут человека: %d "
+                "(выключить — --apply-by-name)" % len(result["deferred"])
+            )
+            for d in result["deferred"]:
+                print(
+                    "  id=%-6d vk=%-12d %s"
+                    % (
+                        d.get("row_id"),
+                        d.get("vk_id"),
+                        str(d.get("official_name") or d.get("name"))[:60],
+                    )
+                )
     return 0
 
 

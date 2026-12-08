@@ -158,12 +158,30 @@ async def test_since_is_threaded_to_candidate_collection(monkeypatch):
     seen: dict = {}
     marker = "2026-11-24T00:00:00"
 
-    async def _fake_collect(session, region_code, *, since=None, limit=None, exclude_lips=()):
+    async def _fake_collect(
+        session,
+        region_code,
+        *,
+        since=None,
+        limit=None,
+        exclude_lips=(),
+        exclude_owner_ids=(),
+    ):
         seen["since"] = since
+        seen["exclude_owner_ids"] = exclude_owner_ids
         return []
 
-    async def _fake_collect_photo(session, region_code, *, since=None, limit=None, exclude_lips=()):
+    async def _fake_collect_photo(
+        session,
+        region_code,
+        *,
+        since=None,
+        limit=None,
+        exclude_lips=(),
+        exclude_owner_ids=(),
+    ):
         seen["since_photo"] = since
+        seen["exclude_owner_ids_photo"] = exclude_owner_ids
         return []
 
     class _Scalars:
