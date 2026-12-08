@@ -302,11 +302,14 @@ def collect_logs(repo: Path, keep_night_cut: int, keep_journal_days: int) -> dic
         size, files, _ = dir_stats(p)
         items["night_cut"].append({"path": str(p), "bytes": size, "files": files})
 
+    # ⚠️ Живые файлы runtime трогать НЕЛЬЗЯ. Проверено на боевой машине
+    # 08.12.2026: `celerybeat-schedule.dat` — рабочее состояние celery beat;
+    # вынос его в 23:31 убил beat (FileNotFoundError, задача упала в Ready).
+    # `setka-*.log` пишутся перенаправлением из запускающего скрипта — файл
+    # держится открытым, и после выноса новые строки уходят в архив.
+    # Поэтому в вынос попадают только закрытые файлы.
     big_files = [
-        "setka-web-supervisor.log",
-        "setka-tunnel.log",
         "wiki_cache.json",
-        "celerybeat-schedule.dat",
     ]
     for name in big_files:
         p = logs / name
