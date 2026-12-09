@@ -51,6 +51,9 @@ param(
 
 $null = Initialize-StandEnvironment -EnvFile $EnvFile
 
+# Единственный экземпляр: если воркер волн уже работает — второй не поднимаем.
+Wait-StandUnitFree -Name "setka-wave-worker" -Pattern 'celery_app\s+worker.*--queues=wave,digest(\s|$)'
+
 $proc = Start-StandProcess -Name "setka-wave-worker" -LogFileName "celery-wave.log" -Foreground:$Foreground -Arguments @(
     "-m", "celery", "-A", "celery_app", "worker",
     "--loglevel=info",

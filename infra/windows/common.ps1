@@ -129,6 +129,64 @@ function Test-StandPortListening {
     }
 }
 
+function Test-StandUnitAlreadyRunning {
+    param(
+        [string]$Pattern = "",
+        [int]$Port = 0
+    )
+    # Жив ли уже экземпляр юнита — по сигнатуре процесса ИЛИ по порту.
+    #
+    # Зачем: повторный старт задачи планировщика не должен плодить второй
+    # экземпляр. Классика этого контура — остановка задачи не убивает python,
+    # он остаётся сиротой; следующий старт поднимает второй рядом (P255,
+    # 11 веб-инстансов за вечер). Проверка «уже запущено» — дешёвый замок
+    # против этого класса отказа.
+    #
+    # Текущий процесс исключается: скрипт запуска сам себе попал бы под
+    # сигнатуру и решил бы, что «юнит уже работает».
+    $self = @($PID)
+    if ($Pattern) {
+        $found = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine -match $Pattern -and ($self -notcontains $_.ProcessId) })
+        if ($found.Count -gt 0) { return $true }
+    }
+    if ($Port -gt 0) {
+        try {
+            $holders = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty OwningProcess -Unique)
+            foreach ($holder in $holders) {
+                if ($self -notcontains [int]$holder) { return $true }
+            }
+        }
+        catch { }
+    }
+    return $false
+}
+
+function Wait-StandUnitFree {
+    param(
+        [string]$Name = "",
+        [string]$Pattern = "",
+        [int]$Port = 0
+    )
+    # Единственный экземпляр: если юнит уже работает — второй НЕ поднимаем.
+    #
+    # Не выходим сразу, а ЖДЁМ завершения текущего экземпляра: задача
+    # планировщика остаётся живой и подхватит юнит, как только тот уйдёт.
+    # Это дешевле, чем «второй рядом», и не требует отдельного сторожа.
+    if (-not (Test-StandUnitAlreadyRunning -Pattern $Pattern -Port $Port)) { return }
+    Write-Host "[$Name] экземпляр уже работает — второй не поднимаю, жду его завершения"
+    $notified = Get-Date
+    while (Test-StandUnitAlreadyRunning -Pattern $Pattern -Port $Port) {
+        Start-Sleep -Seconds 30
+        if (((Get-Date) - $notified).TotalMinutes -ge 5) {
+            Write-Host "[$Name] всё ещё работает (жду завершения) — $(Get-Date -Format 'HH:mm:ss')"
+            $notified = Get-Date
+        }
+    }
+    Write-Host "[$Name] прежний экземпляр завершился — поднимаю свой"
+}
+
 function Start-StandProcess {
     param(
         [Parameter(Mandatory = $true)][string]$Name,

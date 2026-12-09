@@ -13,7 +13,7 @@
 ' -------------: wscript.exe //nologo hidden_run.vbs "<---- - .cmd>"
 Option Explicit
 
-Dim shell, fso, scriptPath, command
+Dim shell, fso, scriptPath, command, exitCode
 
 If WScript.Arguments.Count < 1 Then
     WScript.Quit 2
@@ -30,6 +30,11 @@ Set shell = CreateObject("WScript.Shell")
 ' --- -------- ------ ------------ -----, --- ------- ----, - ------------
 ' --- - ----- (- ---- ------ --- --- - ---- ---------- --------).
 command = "cmd.exe /c """ & scriptPath & """"
-shell.Run command, 0, True
+' Exit code MUST be propagated to the scheduler.
+' Without it the task always ends as SUCCESS (0x0), so RestartCount=999
+' NEVER fires: a crashed unit stays dead until a human intervenes.
+' Verified 09.12.2026 -- a killed celery-worker did not come back
+' (LastTaskResult 0x0, LastRun unchanged).
+exitCode = shell.Run(command, 0, True)
 
-WScript.Quit 0
+WScript.Quit exitCode
