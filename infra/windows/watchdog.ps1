@@ -117,7 +117,7 @@ try {
         @{ Task = "setka-celery-beat"; Proc = "celery_app\s+beat(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-redis"); Stale = @("logs\celery-beat.pid"); Opt = $false },
         @{ Task = "setka-vk-bot"; Proc = "vk_bot_daemon\.py"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
         @{ Task = "setka-radar-intake"; Proc = "radar_intake_daemon\.py"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
-        @{ Task = "setka-public-tunnel"; Proc = "ssh\.exe.*-R\s+127\.0\.0\.1:\d+:127\.0\.0\.1:\d+"; Port = 0; Logon = $false; Deps = @("setka"); Stale = @(); Opt = $true }
+        @{ Task = "setka-public-tunnel"; Proc = "ssh\.exe.*-R\s+127\.0\.0\.1:\d+:127\.0\.0\.1:\d+"; Port = 0; Logon = $false; Deps = @("setka"); Stale = @(); Opt = $true; Names = @("ssh.exe") }
     )
 
     # ── Состояние (кулдауны между попытками) ────────────────────────────────
@@ -186,6 +186,16 @@ try {
         }
         $matched = @($Processes | Where-Object { $_.CommandLine -match $Unit.Proc })
         if ($matched.Count -gt 0) { return $true }
+        # Запасной признак — по ИМЕНИ процесса: у процессов сессии 0 (S4U)
+        # командная строка из обычной сессии не читается, сигнатурный признак
+        # не срабатывает, а процесс жив. Без такой поправки живой туннель
+        # выглядел бы мёртвым, и сторож рубил бы его каждые 10 минут.
+        if ($Unit.ContainsKey("Names") -and $Unit.Names) {
+            # Get-Process -Name ждёт имя БЕЗ расширения («ssh», а не «ssh.exe»).
+            $names = @($Unit.Names | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension([string]$_) })
+            $named = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+            if ($named.Count -gt 0) { return $true }
+        }
         return $false
     }
 
