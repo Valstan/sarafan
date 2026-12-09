@@ -18,6 +18,9 @@ param(
 
 $null = Initialize-StandEnvironment -EnvFile $EnvFile
 
+# Единственный экземпляр: если демон уже работает — второй не поднимаем.
+Wait-StandUnitFree -Name "setka-vk-bot" -Pattern 'vk_bot_daemon\.py'
+
 $proc = Start-StandProcess -Name "setka-vk-bot" -LogFileName "vk-bot.log" -Foreground:$Foreground -Arguments @(
     "scripts\vk_bot_daemon.py"
 )
