@@ -105,6 +105,7 @@ if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
 }
 
 $userId = "$env:USERDOMAIN\$env:USERNAME"
+$failedTasks = @()
 foreach ($unit in $units) {
     $scriptPath = Join-Path $PSScriptRoot $unit.Script
     if (-not (Test-Path $scriptPath)) {
@@ -165,12 +166,26 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle H
         # поднимаются, а S4U-задача стартует сразу. Сама пауза не страшна:
         # у каждого такого юнита есть перезапуск, а туннель вдобавок
         # переподключается сам.
-        $trigger.Delay = "PT1M"
+        #
+        # ⚠️ Пауза увеличена с 1 до 3 минут (09.12.2026): после перезагрузки
+        # от Windows Update в 02:33 цепочка cmd → powershell юнитов падала с
+        # 0xc0000142 («Ошибка при запуске приложения») — система ещё не успела
+        # поднять сессию. Три минуты — это запас на то, чтобы Windows
+        # доехала до состояния, в котором процесс запускается нормально.
+        $trigger.Delay = "PT3M"
         $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType S4U -RunLevel Limited
+        # Второй триггер — «при входе в систему». Если загрузка прошла криво и
+        # юнит не поднялся, вход владельца даёт ему второй шанс подняться
+        # БЕЗ ручных команд. Само по себе это не чинит зависшую задачу
+        # (MultipleInstances=IgnoreNew не даст второй экземпляр) — это делает
+        # сторож (infra\windows\watchdog.ps1).
+        $logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
+        $triggers = @($trigger, $logonTrigger)
     }
     else {
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
         $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+        $triggers = @($trigger)
     }
 
     $settings = New-ScheduledTaskSettingsSet `
@@ -182,11 +197,108 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle H
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries
 
-    Register-ScheduledTask -TaskName $unit.Name -Action $action -Trigger $trigger `
-        -Principal $principal -Settings $settings -Description $unit.Description `
-        -Force | Out-Null
+    try {
+        Register-ScheduledTask -TaskName $unit.Name -Action $action -Trigger $triggers `
+            -Principal $principal -Settings $settings -Description $unit.Description `
+            -Force | Out-Null
+        Write-Host "зарегистрирована задача: $($unit.Name) — $($unit.Description)"
+    }
+    catch {
+        # S4U-задачи (при старте системы, без пароля) регистрируются только
+        # с правами администратора: без них — «Access is denied». Это НЕ тихая
+        # ошибка: задачи без автостарта — ровно тот отказ, который 09.12
+        # оставил контур мёртвым. Поэтому — явное сообщение и подсказка.
+        Write-Warning "НЕ зарегистрирована задача $($unit.Name): $($_.Exception.Message)"
+        $failedTasks += $unit.Name
+    }
+}
 
-    Write-Host "зарегистрирована задача: $($unit.Name) — $($unit.Description)"
+# --- Задача сторожа: самовосстановление контура -----------------------------
+#
+# Заказ владельца 09.12.2026: «прод не поднимается сам после перезагрузки,
+# должен стартовать сам и сам себя перезапускать при сбоях, без участия
+# владельца и без ручных команд».
+#
+# Что регистрируем:
+#   * задача `setka-watchdog` — сторож (infra\windows\watchdog.ps1): раз в
+#     две минуты проверяет порты и процессы всех юнитов, поднимает мёртвые,
+#     снимает задвоения и чинит ЗАВИСШИЕ задачи (задача «Running», а юнита
+#     нет — ровно тот отказ, который 09.12 оставил контур мёртвым);
+#   * триггеры: «при старте системы» (через минуту), «при входе» и повтор
+#     каждые две минуты;
+#   * правило: «не запускать вторую копию, если задача уже выполняется»
+#     (MultipleInstances = IgnoreNew) + перезапуск при сбое (RestartCount 999,
+#     интервал 1 минута) + ExecutionTimeLimit = 0 (иначе Windows убьёт задачу
+#     через 72 часа — и контур замолчит на трое суток).
+#
+# Уровень запуска: если скрипт запущен с правами администратора — S4U (запуск
+# на старте системы, без входа владельца, без сохранения пароля). Если прав
+# нет — Interactive: сторож работает, пока владелец залогинен, и об этом
+# честно пишет в консоль и в лог.
+$watchdogScript = Join-Path $PSScriptRoot "watchdog.ps1"
+if (-not (Test-Path $watchdogScript)) {
+    Write-Error "нет скрипта сторожа: $watchdogScript"
+    exit 2
+}
+
+$watchdogCmdFile = Join-Path $launchDir "setka-watchdog.cmd"
+$watchdogCmdBody = @"
+@echo off
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$watchdogScript" >> "$launchDir\setka-watchdog.out.log" 2>&1
+"@
+Set-Content -Path $watchdogCmdFile -Value $watchdogCmdBody -Encoding ASCII
+
+$watchdogAction = New-ScheduledTaskAction `
+    -Execute "$env:SystemRoot\System32\wscript.exe" `
+    -Argument "//nologo `"$vbs`" `"$watchdogCmdFile`"" `
+    -WorkingDirectory $repoRoot
+
+# Повтор каждые две минуты: «-Once» с повтором на год — это штатный способ
+# задать «каждую N минут» в планировщике (у него нет отдельного триггера
+# «каждые N минут»).
+$watchdogRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
+    -RepetitionInterval (New-TimeSpan -Minutes 2) `
+    -RepetitionDuration (New-TimeSpan -Days 3650)
+$watchdogBoot = New-ScheduledTaskTrigger -AtStartup
+$watchdogBoot.Delay = "PT1M"
+$watchdogLogon = New-ScheduledTaskTrigger -AtLogOn -User $userId
+
+$isElevated = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+
+$watchdogSettings = New-ScheduledTaskSettingsSet `
+    -RestartCount 999 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -MultipleInstances IgnoreNew `
+    -StartWhenAvailable `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries
+
+try {
+    if ($isElevated) {
+        $watchdogPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType S4U -RunLevel Limited
+    }
+    else {
+        $watchdogPrincipal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+    }
+    Register-ScheduledTask -TaskName "setka-watchdog" -Action $watchdogAction `
+        -Trigger @($watchdogBoot, $watchdogLogon, $watchdogRepeat) `
+        -Principal $watchdogPrincipal -Settings $watchdogSettings `
+        -Description "SETKA: сторож боевого контура (порты, процессы, зависшие задачи)" `
+        -Force | Out-Null
+    Write-Host "зарегистрирована задача: setka-watchdog — сторож боевого контура (каждые 2 минуты)"
+    if (-not $isElevated) {
+        Write-Host ""
+        Write-Host "⚠️ Сторож зарегистрирован как Interactive: он работает, пока владелец залогинен."
+        Write-Host "   Чтобы сторож поднимал контур СРАЗУ после загрузки Windows (без входа),"
+        Write-Host "   запусти ОДИН раз от администратора:"
+        Write-Host "   powershell -ExecutionPolicy Bypass -File infra\windows\apply-autostart.ps1"
+    }
+}
+catch {
+    Write-Warning "НЕ зарегистрирована задача setka-watchdog: $($_.Exception.Message)"
+    $failedTasks += "setka-watchdog"
 }
 
 # --- Задача ежедневного бэкапа: НЕ по входу, а по часу (03:00). ---
@@ -227,5 +339,13 @@ Register-ScheduledTask -TaskName "sarafan-db-backup" -Action $backupAction -Trig
 Write-Host "зарегистрирована задача: sarafan-db-backup — ежедневный дамп базы (03:00)"
 
 Write-Host ""
+if ($failedTasks.Count -gt 0) {
+    Write-Host "⚠️ Не зарегистрированы задачи: $($failedTasks -join ', ')"
+    Write-Host "   S4U-задачи (при старте системы, без пароля) требуют прав администратора."
+    Write-Host "   Запусти ОДИН раз от администратора:"
+    Write-Host "   powershell -ExecutionPolicy Bypass -File infra\windows\apply-autostart.ps1"
+    Write-Host ""
+}
 Write-Host "Проверка: Get-ScheduledTask -TaskName 'setka*'"
 Write-Host "Запуск сейчас: Start-ScheduledTask -TaskName 'setka'"
+Write-Host "Состояние контура: powershell -ExecutionPolicy Bypass -File infra\windows\watchdog.ps1 -CheckOnly"

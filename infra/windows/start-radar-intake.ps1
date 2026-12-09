@@ -17,6 +17,9 @@ param(
 
 $null = Initialize-StandEnvironment -EnvFile $EnvFile
 
+# Единственный экземпляр: если демон уже работает — второй не поднимаем.
+Wait-StandUnitFree -Name "setka-radar-intake" -Pattern 'radar_intake_daemon\.py'
+
 $proc = Start-StandProcess -Name "setka-radar-intake" -LogFileName "radar-intake.log" -Foreground:$Foreground -Arguments @(
     "scripts\radar_intake_daemon.py"
 )

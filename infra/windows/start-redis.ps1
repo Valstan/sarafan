@@ -66,6 +66,25 @@ $args = @(
     "--dir", $redisDir
 )
 
+# Единственный экземпляр: если Redis уже слушает свой порт — второй не
+# поднимаем. Ждём освобождения порта: тот, кто слушает, и есть Redis, а
+# задача планировщика остаётся живой и поднимет новый, когда старый уйдёт.
+try {
+    $holders = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+    if ($holders.Count -gt 0) {
+        Write-Host "[setka-redis] порт $Port уже слушается — второй не поднимаю, жду освобождения порта"
+        while ($true) {
+            Start-Sleep -Seconds 30
+            $still = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+            if ($still.Count -eq 0) { break }
+        }
+        Write-Host "[setka-redis] порт освободился — поднимаю свой"
+    }
+}
+catch {
+    Write-Host "[setka-redis] проверку порта выполнить не удалось: $($_.Exception.Message)"
+}
+
 Write-Host "[setka-redis] старт: $serviceExe $($args -join ' ')"
 Write-Host "[setka-redis] логи: $stdout"
 

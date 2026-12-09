@@ -49,6 +49,9 @@ param(
 
 $null = Initialize-StandEnvironment -EnvFile $EnvFile
 
+# Единственный экземпляр: если воркер уже работает — второй не поднимаем.
+Wait-StandUnitFree -Name "setka-worker" -Pattern 'celery_app\s+worker.*--queues=celery(\s|$)'
+
 $proc = Start-StandProcess -Name "setka-worker" -LogFileName "celery-worker.log" -Foreground:$Foreground -Arguments @(
     "-m", "celery", "-A", "celery_app", "worker",
     "--loglevel=info",
