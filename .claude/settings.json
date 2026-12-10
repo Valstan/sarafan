@@ -85,11 +85,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/git_sync_check.sh\" --warn"
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/git_sync_check.sh\" --warn"
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/session_start.sh\""
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/session_start.sh\""
           }
         ]
       }
@@ -99,7 +99,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/session_autosave.sh\""
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/session_autosave.sh\""
           }
         ]
       }
@@ -110,7 +110,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/session_autosave.sh\" --force"
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/session_autosave.sh\" --force"
           }
         ]
       }
@@ -120,7 +120,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/session_sync.sh\" --always",
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/session_sync.sh\" --always",
             "timeout": 10
           }
         ]
@@ -132,7 +132,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/scripts/session_sync.sh\"",
+            "command": "\"C:\\Program Files\\Git\\bin\\bash.exe\" \"${CLAUDE_PROJECT_DIR}/scripts/session_sync.sh\"",
             "timeout": 30
           }
         ]
