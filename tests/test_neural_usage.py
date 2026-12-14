@@ -16,7 +16,21 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from modules import neural_usage
+
+
+@pytest.fixture(autouse=True)
+def _fresh_count_cache():
+    """Счётчик платных вызовов кэшируется в процессе — тестам нужен свежий.
+
+    Кэш живёт на уровне модуля и переживает тест, поэтому журнал, который пишет
+    один тест, иначе виден следующему: числа разъезжаются молча.
+    """
+    neural_usage._count_cache.clear()
+    yield
+    neural_usage._count_cache.clear()
 
 
 def _write(path, rows):
@@ -181,10 +195,76 @@ def test_count_paid_calls_counts_only_paid_headless(tmp_path, monkeypatch):
     assert neural_usage.count_paid_calls(label="headless") == 2
 
 
+def test_count_paid_calls_without_filter_counts_every_paid_flow(tmp_path, monkeypatch):
+    """Без метки — весь платный расход за сутки, любой поток.
+
+    Потолок денег общий, а не «только за классификацию»: переписывание постов и
+    судья объявлений тратят те же деньги, и раньше они в счёт не попадали.
+    """
+    log = tmp_path / "neural.jsonl"
+    monkeypatch.setenv("NEURAL_USAGE_LOG", str(log))
+    now = datetime.now(timezone.utc).isoformat()
+    _write(
+        log,
+        [
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "post_rewrite", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "ad_judge", "ok": True},
+            {"ts": now, "engine": "minimax", "label": "headless", "ok": True},
+        ],
+    )
+
+    assert neural_usage.count_paid_calls() == 4
+
+
+def test_count_paid_calls_with_labels_counts_listed_flows(tmp_path, monkeypatch):
+    """``labels=`` — любой из перечисленных потоков."""
+    log = tmp_path / "neural.jsonl"
+    monkeypatch.setenv("NEURAL_USAGE_LOG", str(log))
+    now = datetime.now(timezone.utc).isoformat()
+    _write(
+        log,
+        [
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "post_rewrite", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "ad_judge", "ok": True},
+        ],
+    )
+
+    assert neural_usage.count_paid_calls(labels=["post_rewrite", "ad_judge"]) == 2
+    assert neural_usage.count_paid_calls(labels=["headless"]) == 2
+
+
+def test_paid_calls_by_label_splits_paid_spend(tmp_path, monkeypatch):
+    """Разбивка платного расхода по потокам — из того же журнала."""
+    log = tmp_path / "neural.jsonl"
+    monkeypatch.setenv("NEURAL_USAGE_LOG", str(log))
+    now = datetime.now(timezone.utc).isoformat()
+    _write(
+        log,
+        [
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "post_rewrite", "ok": True},
+            {"ts": now, "engine": "deepseek", "label": "ad_judge", "ok": True},
+            {"ts": now, "engine": "minimax", "label": "headless", "ok": True},
+        ],
+    )
+
+    assert neural_usage.paid_calls_by_label() == {
+        "headless": 2,
+        "post_rewrite": 1,
+        "ad_judge": 1,
+    }
+
+
 def test_flow_and_engine_labels_are_human():
     """Названия потоков и движков — человеческие, а не идентификаторы."""
     assert neural_usage.flow_label("headless") == "Классификация постов"
     assert neural_usage.flow_label("post_rewrite") == "Переписывание постов"
+    assert neural_usage.flow_label("ad_judge") == "Судья объявлений"
     assert neural_usage.engine_label("deepseek") == "Дипсик (платно)"
     assert neural_usage.engine_label("minimax") == "Минимакс (очки)"
     # Неизвестное не выдумываем: показываем как есть.

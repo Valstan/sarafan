@@ -18,21 +18,30 @@
 #   Пропустить второй шаг — значит не перезапустить, а размножить.
 #
 # Что делает:
-#   1. Stop-ScheduledTask по имени задачи (если задача есть).
-#   2. Гасит ВСЕ процессы этого юнита — по сигнатуре в командной строке, а не
-#      по PID: PID меняется, а сигнатура одна на юнит. Останавливает и
-#      «настоящий» python, и его venv-обёртку (она переживает остановку
-#      главного процесса).
-#   3. Проверяет, что процессов не осталось. Не осталось — иначе падает с
+#   1. Ставит **удержание** для сторожа (`watchdog.ps1`): пока идёт перезапуск,
+#      сторож не трогает эти юниты. Без этого сторож (раз в 2 минуты) успевает
+#      поднять юнит между «сняли процессы» и «подняли задачу» — и получаются
+#      **два** экземпляра (тот самый класс отказа, ради которого скрипт и есть).
+#   2. Stop-ScheduledTask по имени задачи (если задача есть).
+#   3. Гасит ВСЕ процессы юнита — по сигнатуре в командной строке **и по цепочке
+#      запуска** (cmd/wscript с `logs\launch\<юнит>.cmd`), а не только по PID:
+#      PID меняется, а сигнатура одна на юнит.
+#   4. Проверяет, что процессов не осталось. Не осталось — иначе падает с
 #      ненулевым кодом возврата.
-#   4. С -Start поднимает задачу заново и ждёт появления процессов.
+#   5. С -Start поднимает задачу заново, ждёт появления процессов и проверяет,
+#      что экземпляр **один** (лишние — снимает).
+#
+#   ⚠️ **Один недоступный юнит не роняет весь план.** Раньше скрипт делал
+#   `exit 1` на первом же таком юните, и юниты после него **не перезапускались
+#   вообще** — план оставался выполненным наполовину. Теперь ошибки копятся, а
+#   остальные юниты обрабатываются; код возврата ненулевой в конце.
 #
 # Применение:
 #   powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka-celery-worker
 #   powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka -Start
 #   powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -List
 #
-# ⚠️ Шаг 2 гасит процессы БОЕВОГО контура. На стенде владельца это боевые
+# ⚠️ Шаг 3 гасит процессы БОЕВОГО контура. На стенде владельца это боевые
 # воркеры и веб: публикация на паузе, пока юнит не поднят заново. Отсюда
 # -WhatIfOnly: он показывает, что будет снято, ничего не трогая.
 
@@ -51,11 +60,27 @@ param(
     # снял задачу веба). Список — это список, а не «остановить всё».
     [switch]$List,
     # Сколько секунд ждать появления процессов после старта.
-    [int]$StartTimeoutSec = 60
+    [int]$StartTimeoutSec = 90,
+    # На сколько секунд удержать юниты от стороны сторожа.
+    #
+    # ⚠️ Не больше, чем нужно: если скрипт упадёт до `finally` (убили
+    # консоль, выбило питание), юнит останется без ремонта сторожа на всё это
+    # время. Перезапуск занимает ~90 с ⇒ 180 с с запасом.
+    [int]$HoldSeconds = 180
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$logDir = Join-Path $repoRoot "logs"
+if (-not (Test-Path $logDir)) {
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+}
+
+# Файл удержания: его читает сторож (`watchdog.ps1`) и по нему знает, какие
+# юниты сейчас перезапускает человек (или другой инструмент).
+$holdFile = Join-Path $logDir "setka-unit-hold.json"
 
 # ── Сигнатуры юнитов ────────────────────────────────────────────────────────
 #
@@ -85,6 +110,7 @@ $UnitPatterns = [ordered]@{
 $UnitPorts = @{
     "setka"          = 8000
     "setka-postgres" = 5433
+    "setka-redis"    = 6379
 }
 
 # Файлы, которые надо снеть вместе с юнитом. Оставшийся pid-файл celery-beat
@@ -94,17 +120,64 @@ $UnitStaleFiles = @{
     "setka-celery-beat" = @("logs\celery-beat.pid")
 }
 
+# ── Удержание для сторожа ───────────────────────────────────────────────────
+
+function Set-UnitHold {
+    param([string[]]$Units, [int]$Seconds)
+    if (-not $Units -or $Units.Count -eq 0) { return }
+    $payload = @{
+        units = @($Units)
+        until = (Get-Date).AddSeconds($Seconds).ToString("o")
+        by    = "stop-unit.ps1"
+    }
+    try {
+        # Запись **атомарная**: сторож читает файл удержания, и прочитанный
+        # наполовину JSON означал бы «удержания нет» — то есть ровно тот
+        # двойной запуск, ради которого удержание и введено.
+        $tmp = "$holdFile.tmp"
+        $payload | ConvertTo-Json -Depth 4 | Set-Content -Path $tmp -Encoding UTF8
+        Move-Item -Path $tmp -Destination $holdFile -Force
+        Write-Host ("удержание для сторожа: {0} (на {1} с)" -f ($Units -join ", "), $Seconds)
+    }
+    catch {
+        Write-Host "удержание для сторожа не записалось: $($_.Exception.Message)"
+    }
+}
+
+function Clear-UnitHold {
+    try {
+        if (Test-Path $holdFile) { Remove-Item -Path $holdFile -Force }
+        Write-Host "удержание снято — сторож снова чинит юниты"
+    }
+    catch {
+        Write-Host "удержание не снялось: $($_.Exception.Message)"
+    }
+}
+
+# ── Процессы юнита ──────────────────────────────────────────────────────────
+
 function Get-UnitProcess {
-    param([string]$Pattern, [int]$Port = 0)
+    param([string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
     # python.exe — юниты приложения; ssh.exe — обратный туннель;
-    # redis-server/RedisService — Redis; powershell.exe — СУПЕРВИЗОРЫ юнитов.
+    # redis-server/RedisService — Redis; powershell.exe — СУПЕРВИЗОРЫ юнитов;
+    # cmd.exe и wscript.exe — обёртки цепочки запуска.
     #
     # ⚠️ Супервизор (powershell.exe со скриптом запуска) обязан попадать в
     # выборку: остановка задачи планировщика его НЕ убивает, и он продолжает
     # поднимать новые экземпляры поверх остановленного — ровно тот шторм
     # экземпляров, который дал P255 (11 веб-инстансов за вечер).
-    $found = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='ssh.exe' OR Name='redis-server.exe' OR Name='RedisService.exe' OR Name='powershell.exe' OR Name='postgres.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match $Pattern })
+    #
+    # ⚠️ **Цепочка запуска (cmd/wscript) — тоже.** Обёртка wscript ждёт cmd, а
+    # cmd ждёт powershell: если снять только powershell и python, цепочка
+    # остаётся висеть и может поднять юнит снова. Ловим её по имени файла
+    # запуска `logs\launch\<юнит>.cmd`.
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='ssh.exe' OR Name='redis-server.exe' OR Name='RedisService.exe' OR Name='powershell.exe' OR Name='postgres.exe' OR Name='cmd.exe' OR Name='wscript.exe'" -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.CommandLine -and (
+                ($Pattern -and $_.CommandLine -match $Pattern) -or
+                ($LaunchPattern -and $_.CommandLine -match $LaunchPattern)
+            )
+        })
 
     # Держатель порта — в дополнение к выборке по командной строке. Так видно
     # юниты сессии 0 (S4U): их командная строка не читается, а «рестарт» без
@@ -113,8 +186,8 @@ function Get-UnitProcess {
         $holders = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
             Select-Object -ExpandProperty OwningProcess -Unique)
         foreach ($holder in $holders) {
-            if (-not ($found | Where-Object { $_.ProcessId -eq $holder })) {
-                $found += [PSCustomObject]@{
+            if (-not ($procs | Where-Object { $_.ProcessId -eq $holder })) {
+                $procs += [PSCustomObject]@{
                     ProcessId    = $holder
                     CommandLine  = "(держатель порта $Port — командная строка не видна)"
                     CreationDate = $null
@@ -122,45 +195,101 @@ function Get-UnitProcess {
             }
         }
     }
-    return $found
+    return $procs
 }
 
 function Stop-UnitProcesses {
-    param([string]$Task, [string]$Pattern, [int]$Port = 0)
-    $procs = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
+    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
+    $procs = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
     if ($procs.Count -eq 0) {
         Write-Host "[$Task] процессов не было — снимать нечего"
-        return
+        return @()
     }
+    $failed = @()
     foreach ($proc in $procs) {
         Write-Host ("[{0}] снимаю pid={1} start={2}" -f $Task, $proc.ProcessId, $proc.CreationDate)
         if ($WhatIfOnly) { continue }
-        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        try {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+        }
+        catch {
+            # Юнит в сессии 0 (S4U) из не-повышенной сессии не снимается:
+            # «Access denied». Это не повод бросать весь план.
+            $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
+            Write-Host ("[{0}] ВНИМАНИЕ: pid={1} не снят ({2})" -f $Task, $proc.ProcessId, $_.Exception.Message)
+        }
     }
     if ($WhatIfOnly) {
         Write-Host "[$Task] dry-run: процессов снято не было бы: $($procs.Count)"
-        return
+        return @()
     }
     Start-Sleep -Seconds 2
-    $left = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
+    $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
     if ($left.Count -gt 0) {
         foreach ($proc in $left) {
             Write-Host ("[{0}] ВНИМАНИЕ: pid={1} выжил после Stop-Process" -f $Task, $proc.ProcessId)
-            if (-not $WhatIfOnly) {
-                Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            try {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+            }
+            catch {
+                $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
             }
         }
         Start-Sleep -Seconds 2
-        $left = @(Get-UnitProcess -Pattern $Pattern -Port $Port)
+        $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
     }
     if ($left.Count -gt 0) {
-        Write-Error "[$Task] процессы не сняты: $($left.ProcessId -join ', ')"
+        Write-Host ("[{0}] НЕ СНЯТЫ: {1}" -f $Task, (($left.ProcessId) -join ", "))
         Write-Host "  Если это юнит, живущий в сессии 0 (S4U: веб, PostgreSQL, Redis, туннель),"
         Write-Host "  его нельзя снять из не-повышенной сессии — Access denied."
         Write-Host "  Снимите его из повышенного PowerShell: taskkill /PID <pid> /F"
-        exit 1
+        return $failed
     }
     Write-Host "[$Task] снято процессов: $($procs.Count)"
+    return $failed
+}
+
+function Start-UnitTask {
+    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
+    try {
+        Start-ScheduledTask -TaskName $Task -ErrorAction Stop
+        Write-Host "[$Task] задача запущена, жду процессы…"
+    }
+    catch {
+        Write-Host ("[{0}] задачу запустить НЕ удалось: {1}" -f $Task, $_.Exception.Message)
+        Write-Host "  Юнит в сессии 0 (S4U) запускается только из повышенной сессии."
+        return $false
+    }
+    $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
+    $seen = @()
+    while ((Get-Date) -lt $deadline) {
+        $seen = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
+        if ($seen.Count -gt 0) { break }
+        Start-Sleep -Seconds 2
+    }
+    if ($seen.Count -eq 0) {
+        Write-Host "[$Task] процессы не появились за $StartTimeoutSec с — смотри лог юнита"
+        return $false
+    }
+    foreach ($proc in $seen) {
+        Write-Host ("[{0}] живой pid={1} start={2}" -f $Task, $proc.ProcessId, $proc.CreationDate)
+    }
+    # ⚠️ **Экземпляр должен быть один.** Два — это тот самый класс отказа
+    # (11 веб-инстансов за вечер), и он обязан быть виден сразу, а не через
+    # сутки, когда «страшная дубликация» превратится в инцидент.
+    if ($seen.Count -gt 1) {
+        Write-Host ("[{0}] ВНИМАНИЕ: экземпляров {1} — лишние снимаю" -f $Task, $seen.Count)
+        foreach ($proc in ($seen | Sort-Object CreationDate | Select-Object -Skip 1)) {
+            try {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+                Write-Host ("[{0}] снят лишний pid={1}" -f $Task, $proc.ProcessId)
+            }
+            catch {
+                Write-Host ("[{0}] лишний pid={1} не снят: {2}" -f $Task, $proc.ProcessId, $_.Exception.Message)
+            }
+        }
+    }
+    return $true
 }
 
 if ($List) {
@@ -173,72 +302,88 @@ if ($List) {
 }
 
 $targets = if ($TaskName) { @($TaskName) } else { @($UnitPatterns.Keys) }
+$failures = New-Object System.Collections.ArrayList
 
-foreach ($unit in $targets) {
-    if (-not $UnitPatterns.Contains($unit)) {
-        Write-Error "неизвестный юнит: $unit (см. -List)"
-        exit 2
-    }
-    $pattern = $UnitPatterns[$unit]
-    $port = 0
-    if ($UnitPorts.ContainsKey($unit)) { $port = $UnitPorts[$unit] }
-    Write-Host "=== $unit ==="
+# Сторож не должен трогать юниты, пока идёт наш перезапуск.
+if (-not $WhatIfOnly) {
+    Set-UnitHold -Units $targets -Seconds $HoldSeconds
+}
 
-    if (Get-ScheduledTask -TaskName $unit -ErrorAction SilentlyContinue) {
-        if ($WhatIfOnly) {
-            Write-Host "[$unit] было бы: Stop-ScheduledTask"
+try {
+    foreach ($unit in $targets) {
+        if (-not $UnitPatterns.Contains($unit)) {
+            Write-Host "неизвестный юнит: $unit (см. -List)"
+            [void]$failures.Add("неизвестный юнит: $unit")
+            continue
         }
-        else {
-            Stop-ScheduledTask -TaskName $unit -ErrorAction SilentlyContinue
-            Write-Host "[$unit] задача остановлена"
-        }
-    }
-    else {
-        Write-Host "[$unit] задачи планировщика нет — снимаю процессы напрямую"
-    }
+        $pattern = $UnitPatterns[$unit]
+        # Файл запуска цепочки: logs\launch\<юнит>.cmd
+        $launchPattern = ([regex]::Escape($unit) + "\.cmd")
+        $port = 0
+        if ($UnitPorts.ContainsKey($unit)) { $port = $UnitPorts[$unit] }
+        Write-Host "=== $unit ==="
 
-    Stop-UnitProcesses -Task $unit -Pattern $pattern -Port $port
-
-    # Оставшиеся файлы юнита: pid-файл beat'а без процесса — это «Pidfile
-    # already exists» при следующем старте, то есть расписание молча стоит.
-    if ($UnitStaleFiles.ContainsKey($unit) -and -not $WhatIfOnly) {
-        $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-        foreach ($rel in $UnitStaleFiles[$unit]) {
-            $file = Join-Path $repoRoot $rel
-            if (Test-Path $file) {
-                Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
-                if (Test-Path $file) {
-                    Write-Host "[$unit] НЕ УДАЛОСЬ снести $rel (нужна повышенная сессия)"
+        if (Get-ScheduledTask -TaskName $unit -ErrorAction SilentlyContinue) {
+            if ($WhatIfOnly) {
+                Write-Host "[$unit] было бы: Stop-ScheduledTask"
+            }
+            else {
+                try {
+                    Stop-ScheduledTask -TaskName $unit -ErrorAction Stop
+                    Write-Host "[$unit] задача остановлена"
                 }
-                else {
-                    Write-Host "[$unit] снесён $rel"
+                catch {
+                    Write-Host ("[{0}] задачу остановить не удалось: {1}" -f $unit, $_.Exception.Message)
+                    [void]$failures.Add("${unit}: Stop-ScheduledTask — $($_.Exception.Message)")
                 }
             }
         }
-    }
+        else {
+            Write-Host "[$unit] задачи планировщика нет — снимаю процессы напрямую"
+        }
 
-    if ($Start) {
-        if ($WhatIfOnly) {
-            Write-Host "[$unit] было бы: Start-ScheduledTask"
-            continue
+        $failed = @(Stop-UnitProcesses -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port)
+        foreach ($f in $failed) { [void]$failures.Add("${unit}: $f") }
+
+        # Оставшиеся файлы юнита: pid-файл beat'а без процесса — это «Pidfile
+        # already exists» при следующем старте, то есть расписание молча стоит.
+        if ($UnitStaleFiles.ContainsKey($unit) -and -not $WhatIfOnly) {
+            foreach ($rel in $UnitStaleFiles[$unit]) {
+                $file = Join-Path $repoRoot $rel
+                if (Test-Path $file) {
+                    Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+                    if (Test-Path $file) {
+                        Write-Host "[$unit] НЕ УДАЛОСЬ снести $rel (нужна повышенная сессия)"
+                        [void]$failures.Add("${unit}: не снесён $rel")
+                    }
+                    else {
+                        Write-Host "[$unit] снесён $rel"
+                    }
+                }
+            }
         }
-        Start-ScheduledTask -TaskName $unit
-        Write-Host "[$unit] задача запущена, жду процессы…"
-        $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
-        $seen = @()
-        while ((Get-Date) -lt $deadline) {
-            $seen = @(Get-UnitProcess -Pattern $pattern -Port $port)
-            if ($seen.Count -gt 0) { break }
-            Start-Sleep -Seconds 2
-        }
-        if ($seen.Count -eq 0) {
-            Write-Error "[$unit] процессы не появились за $StartTimeoutSec с — смотри лог юнита"
-            exit 1
-        }
-        foreach ($proc in $seen) {
-            Write-Host ("[{0}] живой pid={1} start={2}" -f $unit, $proc.ProcessId, $proc.CreationDate)
+
+        if ($Start) {
+            if ($WhatIfOnly) {
+                Write-Host "[$unit] было бы: Start-ScheduledTask"
+                continue
+            }
+            if (-not (Start-UnitTask -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port)) {
+                [void]$failures.Add("${unit}: не поднялся")
+            }
         }
     }
+}
+finally {
+    if (-not $WhatIfOnly) { Clear-UnitHold }
+}
+
+if ($failures.Count -gt 0) {
+    Write-Host ""
+    Write-Host "НЕ УДАЛОСЬ ($($failures.Count)):"
+    foreach ($f in $failures) { Write-Host "  - $f" }
+    Write-Host "готово (с ошибками)"
+    exit 1
 }
 
 Write-Host "готово"

@@ -66,6 +66,10 @@ if (-not (Test-Path $logDir)) {
 $watchdogLog = Join-Path $logDir "setka-watchdog.log"
 $lockFile = Join-Path $logDir "setka-watchdog.lock"
 $stateFile = Join-Path $logDir "setka-watchdog-state.xml"
+# Файл удержания: его пишет `stop-unit.ps1`, пока перезапускает юниты. Без него
+# сторож (раз в 2 минуты) успевает поднять юнит между «сняли процессы» и
+# «подняли задачу» — и получаются **два** экземпляра (класс отказа P255).
+$holdFile = Join-Path $logDir "setka-unit-hold.json"
 
 function Write-WatchdogLog {
     param([string]$Message, [string]$Level = "INFO")
@@ -224,6 +228,29 @@ try {
         return [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
     }
 
+    function Get-HeldUnits {
+        # Юниты, которые сейчас перезапускает stop-unit.ps1 (удержание).
+        #
+        # Файл кладёт `stop-unit.ps1`, срок удержания — внутри. Просроченное
+        # удержание игнорируем: иначе забытый файл заморозил бы юнит навсегда.
+        $held = @()
+        if (-not (Test-Path $holdFile)) { return $held }
+        try {
+            $data = Get-Content -Path $holdFile -Raw -ErrorAction Stop | ConvertFrom-Json
+            $until = [datetime]::Parse($data.until)
+            if ($until -gt (Get-Date)) {
+                foreach ($name in @($data.units)) { $held += [string]$name }
+            }
+            else {
+                Write-WatchdogLog "удержание сторожа просрочено — больше не действует" "INFO"
+            }
+        }
+        catch {
+            Write-WatchdogLog "файл удержания не прочитан ($($_.Exception.Message)) — игнорирую" "WARN"
+        }
+        return $held
+    }
+
     function Get-TaskState {
         param([string]$UnitName)
         $t = Get-ScheduledTask -TaskName $UnitName -ErrorAction SilentlyContinue
@@ -318,8 +345,18 @@ try {
 
     $aliveMap = @{}
     $failed = @()
+    $held = @(Get-HeldUnits)
+    if ($held.Count -gt 0) {
+        Write-WatchdogLog "удержание сторожа: $($held -join ', ') — не трогаю (перезапускает stop-unit.ps1)" "INFO"
+    }
 
     foreach ($unit in $units) {
+        # Юнит на удержании: его сейчас перезапускают вручную (stop-unit.ps1).
+        # Трогать его нельзя — иначе тот же юнит поднимется дважды.
+        if ($held -contains [string]$unit.Task) {
+            $aliveMap[$unit.Task] = $true
+            continue
+        }
         $procs = Get-LiveProcesses
         $alive = Test-UnitAlive -Unit $unit -Processes $procs
         $instances = @(Get-UnitInstances -Unit $unit -Processes $procs)

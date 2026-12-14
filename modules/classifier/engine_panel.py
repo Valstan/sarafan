@@ -15,6 +15,10 @@
   Минимаксу (а не «по облаку»);
 * **Минимакс** — живой журнал вызовов движка (``logs/minimax_usage.jsonl``):
   успех, отказы, причины, токены.
+* **платные вызовы** — весь платный расход за сутки **по всем потокам**
+  (классификация, переписывание постов, судья объявлений) и потолок
+  ``CLASSIFIER_PAID_DAILY_CALLS``: человек должен видеть ручник денег, а не
+  только классификацию.
 
 Всё считается из базы и журналов; ничего не тасуется из воздуха — каждый
 блок панели умеет сказать, откуда он взял цифры.
@@ -43,7 +47,14 @@ from database.models_extended import (
     WorkTable,
 )
 from modules.classifier.local_engine import ENGINE_DEEPSEEK, ENGINE_MINIMAX, engine_of_model
-from modules.neural_usage import msk_day, msk_today
+from modules.neural_usage import (
+    PAID_LABELS,
+    count_paid_calls,
+    flow_label,
+    msk_day,
+    msk_today,
+    paid_calls_by_label,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +66,10 @@ MINIMAX_RUNS_LIMIT = 40
 
 #: Сколько последних правил показывать в блоке «Обучение».
 RULES_LIMIT = 12
+
+#: Потолок платных вызовов на московские сутки (env ``CLASSIFIER_PAID_DAILY_CALLS``).
+#: 0 — потолка нет (дефолт): решение владельца 17.11 — страховка без лимита.
+ENV_PAID_DAILY_CALLS = "CLASSIFIER_PAID_DAILY_CALLS"
 
 
 def _trunc(unit: str, column):
@@ -534,6 +549,54 @@ async def _rules(session) -> Dict[str, Any]:
     }
 
 
+# ───────── Платные вызовы: потолок и расход по потокам ─────────
+
+
+def _paid_limit() -> int:
+    """Потолок платных вызовов из env; 0 — потолка нет.
+
+    Читаем env напрямую, а не через приватные функции движка: панель — это
+    «сколько человек видит», и её источник правды не должен зависеть от того,
+    кто ещё переписывает движок.
+    """
+    try:
+        return max(0, int(os.getenv(ENV_PAID_DAILY_CALLS, "") or 0))
+    except ValueError:
+        return 0
+
+
+def _paid_block() -> Dict[str, Any]:
+    """Платный расход за московские сутки: потолок, израсходовано, остаток.
+
+    Потолок (``CLASSIFIER_PAID_DAILY_CALLS``) — общий ручник денег, поэтому в
+    счёт входят **все** платные потоки: и классификация постов, и переписывание
+    постов, и судья объявлений. Раньше в счёт попадала только классификация,
+    и человек в панели видел «потолок не выбран», хотя деньги уже потрачены.
+
+    ⚠️ **Число одно** — то же, что считает гейт потолка: список потоков лежит в
+    ``modules.neural_usage.PAID_LABELS`` (принцип «одна память»: гейт и панель
+    не могут считать разные числа об одном потолке).
+
+    Разбивка по потокам — с человеческими названиями: метки журнала («headless»,
+    «post_rewrite», «ad_judge») читать должен не человек.
+    """
+    limit = _paid_limit()
+    calls = count_paid_calls(labels=PAID_LABELS)
+    total = count_paid_calls()
+    by_label = paid_calls_by_label()
+    return {
+        "paid_calls_today": calls,
+        "paid_calls_total": total,
+        "paid_limit": limit,
+        "paid_by_label": by_label,
+        "paid_left": max(limit - calls, 0) if limit > 0 else None,
+        "paid_flows": [
+            {"label": name, "flow": flow_label(name), "calls": n}
+            for name, n in sorted(by_label.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+    }
+
+
 # ───────── Сборка ─────────
 
 
@@ -556,4 +619,5 @@ async def stats(session) -> Dict[str, Any]:
             "engine": ENGINE_MINIMAX,
             "fallback": ENGINE_DEEPSEEK,
         },
+        **_paid_block(),
     }
