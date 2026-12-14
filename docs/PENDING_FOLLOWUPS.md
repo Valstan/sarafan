@@ -89,8 +89,9 @@
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P230** [🟡 MAX-канал рекламных заявок: карточка с фото и кнопкой ответа + нейросетевой судья](pending/P230-max-kanal-reklamnyh-zayavok.md) · `⏱ 2026-11-20 · snooze 0 · fresh`
 - **P225** [⏳ Пилот единого профиля жителя (#386): слой условий услуг + ассистент](pending/P225-pilot-386-usloviya-uslug-i-assistent.md) · `⏱ 2026-11-11 · snooze 0 · fresh`
-- **P227** [⏳ Контур MiniMax: пул и подбор — в Кармане, весь трафик на MiniMax](pending/P227-minimax-kontur-pul-ak-kuntov-avtochekin.md) · `⏱ 2026-11-24 · snooze 0 · fresh`
-- **P228** [⏳ Минимакс-контур: замер доли трафика и ответ Кармана про аккаунты с нулевым балансом](pending/P228-minimax-ves-trahf-i-otchet-karmanu.md) · `⏱ 2026-11-23 · snooze 0 · fresh`
+- **P227** [⏳ Контур MiniMax: источник аккаунтов перенесён на локальный пул (ADR-0029)](pending/P227-minimax-kontur-pul-ak-kuntov-avtochekin.md) · `⏱ 2026-11-24 · snooze 0 · fresh`
+- **P228** [⏳ Минимакс-контур: замер доли трафика Кармана — отменён, трафик в локальном пуле](pending/P228-minimax-ves-trahf-i-otchet-karmanu.md) · `⏱ 2026-11-23 · snooze 0 · fresh`
+- **P295** [⏳ Источник аккаунтов MiniMax — локальный пул: возврат к Карману и перевыпуск пар токенов](pending/P295-istochnik-akkauntov-lokalnyy-pul.md) · `⏱ 2026-12-14 · snooze 0 · fresh`
 - **P235** [🟡 Аудит discovery: MiniMax, три молчаливые поломки](pending/P235-discovery-audit.md) · `⏱ 2026-11-24 · snooze 0 · fresh`
 
 

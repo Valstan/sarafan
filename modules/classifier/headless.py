@@ -52,6 +52,7 @@ from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from config.opencode import engine_enabled, paid_fallback_enabled
+from modules import neural_usage
 from modules.classifier.schema import ClassifierVerdict, parse_verdict_loose
 from modules.deepseek_client import chat as _deepseek_chat
 
@@ -119,7 +120,7 @@ def chat(*, engine: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
     # иначе общий предохранитель закрыл бы контур на полчаса из-за одного
     # аккаунта, тогда как пул разберётся сам.
     if name == "minimax":
-        from modules.minimax_engine import SELF_HEALED_REASONS
+        from modules.minimax_engine import NETWORK_REASONS, SELF_HEALED_REASONS
         from modules.minimax_engine import chat as _minimax_chat
 
         result = _minimax_chat(posts=posts, task=task, **kwargs)
@@ -136,6 +137,21 @@ def chat(*, engine: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
             logger.warning(
                 "headless: MiniMax не ответил (%s%s) — отказ движок чинит сам "
                 "(повтор со сбросом состояния), платная страховка пропущена, "
+                "чанк без вердикта",
+                reason,
+                (", %s" % detail) if detail else "",
+            )
+            return result
+        # **Сетевой отказ** (таймаут, обрыв, вендорский код 50113) — это не
+        # «движок не ответил», это «канал не работает». Платная страховка тут
+        # бесполезна: другой движок идёт по тому же каналу и тоже не ответит,
+        # а деньги уже потрачены. Заказ владельца 14.12.2026: сетевую ошибку
+        # **фиксируем как сетевую и повторяем позже**, а не оплачиваем другой
+        # вызов. Чанк уходит без вердикта и дождётся следующего среза.
+        if reason in NETWORK_REASONS:
+            logger.warning(
+                "headless: MiniMax не ответил (%s%s) — сетевая ошибка: платную "
+                "страховку НЕ включаем (тот же канал не пройдёт), повторим позже, "
                 "чанк без вердикта",
                 reason,
                 (", %s" % detail) if detail else "",
@@ -225,6 +241,18 @@ def chat(*, engine: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
 ENV_PAID_DAILY_CALLS = "CLASSIFIER_PAID_DAILY_CALLS"
 DEFAULT_PAID_DAILY_CALLS = 0
 
+#: Потоки, расход которых входит в потолок (заказ владельца 14.12.2026).
+#:
+#: Раньше потолок считал **только** классификацию (``label=headless``), а
+#: платные вызовы переписывания постов (``post_rewrite``) и судьи объявлений
+#: (``ad_judge``) в него не попадали: деньги тратились, а потолок этого не
+#: видел — и «потолок не задан» читался как «денег не потрачено». Теперь в
+#: счёт входят все потоки платного движка.
+#:
+#: ⚠️ Список живёт в ``modules.neural_usage`` — там же, где журнал: иначе гейт
+#: и панель считали бы разные числа об одном потолке («одна память»).
+PAID_FALLBACK_LABELS = neural_usage.PAID_LABELS
+
 
 def _paid_budget() -> Tuple[bool, int, int]:
     """Хватает ли дневного потолка платных вызовов.
@@ -235,6 +263,9 @@ def _paid_budget() -> Tuple[bool, int, int]:
     Считаем **по журналу вызовов**, а не по своему счётчику: так человек в
     панели и предохранитель видят одну и ту же величину (принцип «одна
     память»: две копии одного числа разъезжаются молча).
+
+    Израсходовано — по **всем** платным потокам (``PAID_FALLBACK_LABELS``):
+    потолок ограничивает расход денег, а не один из потоков.
     """
     try:
         limit = max(0, int(os.getenv(ENV_PAID_DAILY_CALLS, "") or DEFAULT_PAID_DAILY_CALLS))
@@ -245,11 +276,27 @@ def _paid_budget() -> Tuple[bool, int, int]:
     try:
         from modules import neural_usage
 
-        spent = neural_usage.count_paid_calls(label="headless")
+        spent = _paid_calls_spent(neural_usage)
     except Exception:  # pragma: no cover — журнал недоступен ⇒ не блокируем движок
         logger.warning("headless: не удалось посчитать платные вызовы — прополок не делаем")
         return True, limit, 0
     return spent < limit, limit, spent
+
+
+def _paid_calls_spent(neural_usage_module: Any) -> int:
+    """Сколько платных вызовов ушло за сутки по потокам потолка.
+
+    Считаем по списку потоков (``PAID_FALLBACK_LABELS``), а не по всем подряд:
+    в журнале есть и служебные потоки, а потолок держит **пользовательский**
+    расход (классификация, переписывание, судья объявлений).
+    """
+    try:
+        return int(neural_usage_module.count_paid_calls(labels=PAID_FALLBACK_LABELS))
+    except TypeError:
+        # Старая сигнатура (только ``label``) — считаем по меткам по очереди.
+        return sum(
+            int(neural_usage_module.count_paid_calls(label=name)) for name in PAID_FALLBACK_LABELS
+        )
 
 
 def _guard_reason(result: Dict[str, Any]) -> str:
