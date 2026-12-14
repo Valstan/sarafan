@@ -66,6 +66,11 @@ def test_every_minimax_failure_reason_falls_back(monkeypatch):
     фолбэк срабатывал только на ``pool_dead``, и остальные причины молча
     оставляли чанк без вердикта (fail-open) — контент уходил в ленту мимо
     фильтра.
+
+    ⚠️ **Исключение — сетевые отказы** (``network_error``, ``timeout``): по
+    решению владельца от 14.12.2026 за них платная страховка **не**
+    включается (тот же канал не пройдёт, а деньги уже потрачены) — их
+    проверяет отдельный тест в ``test_local_pool_source.py``.
     """
     reasons = (
         "karman_unavailable",
@@ -73,7 +78,6 @@ def test_every_minimax_failure_reason_falls_back(monkeypatch):
         "accounts_exhausted",
         "quota_exhausted",
         "engine_failed",
-        "timeout",
         "exec_failed",
     )
     for reason in reasons:

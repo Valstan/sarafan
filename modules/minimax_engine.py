@@ -72,13 +72,14 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
-from modules import karman_minimax, minimax_capacity, minimax_cli_reap
+from modules import karman_minimax, minimax_capacity, minimax_cli_reap, minimax_local_pool
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,70 @@ REASON_CONVERSATION_HISTORY = "conversation_history"
 #: чанк ждёт следующего среза. Решение владельца 02.12 по P280: «не платить,
 #: лечить повтором» (по аналогии с решением 25.11 про отказ по ёмкости).
 SELF_HEALED_REASONS = (REASON_CONVERSATION_HISTORY,)
+#: Признаки **сетевого** отказа: сеть не работает, а не аккаунт плох.
+#:
+#: Живой случай 14.12.2026: прокси на машине владельца (127.0.0.1:10808) лежит,
+#: и каждый вызов падал с «Connection error» / «Request timed out». Такой отказ
+#: **не про аккаунт**: ротация по нему бессмысленна (следующий аккаунт упрётся в
+#: ту же сеть), а платная страховка — деньги за вызов, который тоже не пройдёт.
+#:
+#: Код вендора **50113** — это сетевой отказ рантайма MiniMax Code; в тексте
+#: отказа он виден как есть, поэтому проверяем и его.
+_NETWORK_MARKERS = (
+    "50113",
+    "request timed out",
+    "read timed out",
+    "connection error",
+    "connection refused",
+    "connection reset",
+    "econnreset",
+    "econnrefused",
+    "etimedout",
+    "enotfound",
+    "eai_again",
+    "socket hang up",
+    "fetch failed",
+    "proxyerror",
+    "unable to connect to proxy",
+    "ssl eof",
+    "network error",
+    "network is unreachable",
+)
+#: Причина отказа «сеть не работает» — повторяем позже, **не платим** за другой
+#: движок (заказ владельца 14.12.2026).
+REASON_NETWORK = "network_error"
+#: Отказы, которые лечатся **повтором позже**, а не оплатой другого вызова.
+#:
+#: «timeout» — это тоже сеть: CLI не уложился в потолок вызова, и второй вызов
+#: к мёртвому каналу оплачивать незачем.
+NETWORK_REASONS = (REASON_NETWORK, "timeout")
+#: Отказы, которые **не про аккаунт**: ротация тут не поможет, а аккаунт сгорит
+#: зря. Это наши собственные проблемы (CLI не запустился, кончилось место,
+#: пустой ответ) или бокс (не хватило памяти) — следующий аккаунт даст тот же
+#: отказ.
+#:
+#: ⚠️ Список **не перечисляет** все причины отказа движка — перечислять надо
+#: было бы их все, и каждая забытая сожгала бы карточку. Поэтому перечень
+#: «про аккаунт» сделан **белым списком** в пуловом пути
+#: (``quota_exhausted`` и ``auth_expired``), а этот список оставлен как
+#: документация того, что НЕ про аккаунт.
+ACCOUNT_BLIND_REASONS = (
+    "runtime",
+    "cli_missing",
+    "empty_system",
+    "empty_response",
+    "engine_oom",
+    "oom_killed",
+    "cli_slot_busy",
+    "insufficient_memory",
+    "conversation_history",
+    "exec_failed",
+    "engine_failed",
+)
+#: Причина «локальный пул недоступен» (нет модуля или нет каталога).
+REASON_LOCAL_POOL_UNAVAILABLE = "local_pool_unavailable"
+#: Источник аккаунтов — локальный пул.
+SOURCE_LOCAL_POOL = "local_pool"
 #: Отмечать ли активацию в журнале Кармана (``POST /api/minimax/activations``).
 #:
 #: По контракту 14.11 (ответ Кармана, id 142) — **не отмечаем**: «в карман
@@ -1160,14 +1225,28 @@ def _is_history_failure(detail: str) -> bool:
     return any(marker in low for marker in _HISTORY_MARKERS)
 
 
+def _is_network_error(detail: str) -> bool:
+    """Сеть не работает (таймаут, обрыв, вендорский код 50113).
+
+    Отдельный класс отказа: аккаунт тут ни при чём — следующий аккаунт упрётся
+    в ту же сеть. Лечится повтором позже, а не оплатой другого движка.
+    """
+    low = (detail or "").lower()
+    if not low:
+        return False
+    return any(marker in low for marker in _NETWORK_MARKERS)
+
+
 def _classify_failure(detail: str, default: str = "engine_failed") -> str:
-    """Разобрать отказ CLI: кончились очки, протух вход или что-то ещё."""
+    """Разобрать отказ CLI: кончились очки, протух вход, сеть или что-то ещё."""
     if _is_quota_error(detail):
         return "quota_exhausted"
     if _is_auth_error(detail):
         return "auth_expired"
     if _is_history_failure(detail):
         return REASON_CONVERSATION_HISTORY
+    if _is_network_error(detail):
+        return REASON_NETWORK
     if _looks_like_memory_failure(detail):
         return "engine_oom"
     return default
@@ -1666,6 +1745,8 @@ def record_usage(
     duration_ms: int = 0,
     label: str = "",
     attempts: int = 0,
+    source: str = "",
+    pool_account: str = "",
 ) -> None:
     """Записать расход аккаунта в журнал (общий учёт — в Кармане, см. ADR-0017).
 
@@ -1689,6 +1770,12 @@ def record_usage(
         "usage": usage or {},
         "project": "Сарафан",
     }
+    # Откуда взят аккаунт и какой именно — по журналу видно, чей пул съеден и
+    # кто работал (важно, пока пул общий с десктопом).
+    if source:
+        row["source"] = source
+    if pool_account:
+        row["pool_account"] = pool_account
     path = _usage_log_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1880,6 +1967,9 @@ META_POOL_DEAD_UNTIL = "pool_dead_until_ms"
 #: id аккаунтов, которые умерли с нулевым балансом. Их не просим у Кармана
 #: снова — ручка ``exclude=`` для этого и сделана.
 META_DEAD_IDS = "dead_account_ids"
+#: Статус внешнего источника аккаунтов (Кармана): жив или недоступен. Общий для
+#: всех воркеров — иначе каждый чанк волны ждал бы таймаут до мёртвого VPS.
+META_SOURCE_STATUS = "source_status"
 
 #: **Все** ключи общего состояния — одним списком. Он нужен в двух местах: при
 #: смене аккаунта (``materialize_leased_profile`` переписывает файл профиля и
@@ -1893,6 +1983,7 @@ SHARED_META_KEYS = (
     META_DOWN_SINCE,
     META_POOL_DEAD_UNTIL,
     META_DEAD_IDS,
+    META_SOURCE_STATUS,
 )
 
 
@@ -2585,6 +2676,780 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
     }
 
 
+# ── Источник аккаунтов: локальный пул (решение владельца 14.12.2026) ─────────
+#
+#: Сколько аккаунтов пула пробуем за один вызов (ротация по факту отказа).
+ENV_LOCAL_MAX_ATTEMPTS = "MINIMAX_LOCAL_MAX_ATTEMPTS"
+DEFAULT_LOCAL_MAX_ATTEMPTS = 5
+#: На сколько минут аккаунт помечается занятым, пока мы на нём работаем.
+ENV_LOCAL_BUSY_MINUTES = "MINIMAX_LOCAL_BUSY_MINUTES"
+DEFAULT_LOCAL_BUSY_MINUTES = 60
+#: Файл статуса источника аккаунтов — «откуда берём и почему», для владельца.
+ENV_SOURCE_STATUS_LOG = "MINIMAX_SOURCE_STATUS_LOG"
+DEFAULT_SOURCE_STATUS_LOG = "logs/minimax_source_status.json"
+#: Как часто опрашивать внешний источник (Карман) на живость (секунды).
+ENV_SOURCE_PROBE_TTL = "MINIMAX_SOURCE_PROBE_TTL_SECONDS"
+DEFAULT_SOURCE_PROBE_TTL = 600
+#: Таймаут пробы живости внешнего источника (секунды).
+ENV_SOURCE_PROBE_TIMEOUT = "MINIMAX_SOURCE_PROBE_TIMEOUT_SECONDS"
+DEFAULT_SOURCE_PROBE_TIMEOUT = 5
+#: Ключи метаданных профиля рабочей области: откуда взят аккаунт.
+META_SOURCE = "account_source"
+META_POOL_ACCOUNT_ID = "pool_account_id"
+META_POOL_FILE = "pool_file"
+
+
+def _source_status_path() -> Path:
+    """Путь файла статуса источника аккаунтов."""
+    return Path(os.getenv(ENV_SOURCE_STATUS_LOG) or DEFAULT_SOURCE_STATUS_LOG)
+
+
+def _write_source_status(payload: Dict[str, Any]) -> None:
+    """Записать статус источника аккаунтов (файл) — «откуда берём и почему»."""
+    path = _source_status_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(old, dict):
+                data.update(old)
+        except (OSError, ValueError):
+            pass
+        data.update(payload)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        logger.warning("minimax: статус источника не записан (%s)", exc)
+
+
+def _karman_probe() -> Dict[str, Any]:
+    """Жив ли внешний источник (Карман)?
+
+    Проба — **TCP-соединение с хостом**, а не вызов ручки выдачи: ручка
+    ``/accounts/available`` **выдаёт** аккаунт (пишет в базу Кармана), а мы в
+    его базу не пишем (решение владельца 14.12.2026). Хост не отвечает — значит
+    внешний источник недоступен: это **внешний недоступ**, а не наша авария, и
+    работа продолжается на локальном пуле.
+    """
+    base = karman_minimax.api_base()
+    if not base:
+        return {"state": "karman_not_configured", "detail": "адрес ручек Кармана не задан"}
+    host = ""
+    try:
+        from urllib.parse import urlparse
+
+        host = urlparse(base).hostname or ""
+    except Exception:  # noqa: BLE001 — разбор адреса не должен ронять вызов
+        host = ""
+    if not host:
+        return {"state": "karman_not_configured", "detail": "не разобрал хост из %s" % base}
+    try:
+        timeout = float(os.getenv(ENV_SOURCE_PROBE_TIMEOUT) or DEFAULT_SOURCE_PROBE_TIMEOUT)
+    except ValueError:
+        timeout = DEFAULT_SOURCE_PROBE_TIMEOUT
+    try:
+        import socket
+
+        started = time.monotonic()
+        with socket.create_connection((host, 443), timeout=timeout):
+            return {
+                "state": "karman_available",
+                "detail": "%s:443 отвечает" % host,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+            }
+    except Exception as exc:  # noqa: BLE001 — таймаут/отказ/DNS — это недоступ
+        return {
+            "state": "karman_unavailable",
+            "detail": "%s: %s" % (type(exc).__name__, str(exc)[:120]),
+        }
+
+
+def _karman_status(
+    accounts_dir: Optional[str] = None, now_ms: Optional[int] = None
+) -> Dict[str, Any]:
+    """Статус внешнего источника с кэшем (общим для всех воркеров).
+
+    Проба делается **раз в TTL**, результат кладётся в общее состояние пула
+    (файл профиля рабочей области): иначе каждый чанк волны ждал бы таймаут до
+    мёртвого VPS, а это ровно тот класс отказа, который съедает волну.
+    """
+    now = int(now_ms if now_ms is not None else time.time() * 1000)
+    meta = _shared_meta(accounts_dir)
+    cached = meta.get(META_SOURCE_STATUS)
+    if isinstance(cached, dict):
+        checked = int(cached.get("checked_at_ms") or 0)
+        try:
+            ttl = max(30.0, float(os.getenv(ENV_SOURCE_PROBE_TTL) or DEFAULT_SOURCE_PROBE_TTL))
+        except ValueError:
+            ttl = DEFAULT_SOURCE_PROBE_TTL
+        if checked and (now - checked) < ttl * 1000:
+            return dict(cached)
+    status = _karman_probe()
+    status["checked_at_ms"] = now
+    _write_shared_meta({META_SOURCE_STATUS: status}, accounts_dir)
+    if str(status.get("state") or "") == "karman_unavailable":
+        logger.warning(
+            "minimax: karman_unavailable — внешний источник (Карман) не отвечает (%s); "
+            "работаем на локальном пуле: %s",
+            status.get("detail"),
+            minimax_local_pool.summary_text(),
+        )
+    else:
+        logger.info("minimax: внешний источник (Карман): %s", status.get("state"))
+    _write_source_status(
+        {
+            "source": SOURCE_LOCAL_POOL,
+            "karman": status,
+            "pool": {
+                "dir": str(minimax_local_pool.pool_dir()),
+                "summary": minimax_local_pool.summary_text(),
+                "index": minimax_local_pool.read_index().get("summary") or {},
+                "used_today": minimax_local_pool.used_count_today(),
+            },
+        }
+    )
+    return status
+
+
+def _card_expires_at_ms(data: Dict[str, Any]) -> int:
+    """Когда истекает access-токен карточки (``tokens_obtained_at`` + срок)."""
+    try:
+        ttl_sec = int(data.get("token_expires_in") or 0)
+    except (TypeError, ValueError):
+        ttl_sec = 0
+    ttl_ms = ttl_sec * 1000 if ttl_sec > 0 else DEFAULT_TOKEN_TTL_MS
+    obtained = str(data.get("tokens_obtained_at") or "").strip()
+    if obtained:
+        # «+0300» без двоеточия — формат карточек; fromisoformat такой offset
+        # понимает только начиная с 3.11, поэтому приводим сами.
+        text = obtained
+        if len(text) >= 5 and (text[-5] in "+-") and text[-3] != ":":
+            text = text[:-5] + text[-5:-2] + ":" + text[-2:]
+        try:
+            obtained_at = datetime.fromisoformat(text)
+            if obtained_at.tzinfo is None:
+                obtained_at = obtained_at.replace(tzinfo=timezone.utc)
+            expires = int(obtained_at.timestamp() * 1000) + ttl_ms
+            if expires > int(time.time() * 1000):
+                return expires
+        except ValueError:
+            pass
+    return int(time.time() * 1000) + DEFAULT_TOKEN_TTL_MS
+
+
+def _pool_card_for_account(account: Optional[MinimaxAccount]) -> Optional[Dict[str, Any]]:
+    """Карточка пула, установленная в рабочей области (по метаданным профиля).
+
+    Читаем **одну** карточку — по имени файла из ``profile.json``: читать ради
+    неё весь каталог (150+ карточек) на каждый вызов движка — лишняя работа
+    (десятки чтений файлов на каждый классифицируемый пост).
+    """
+    if account is None:
+        return None
+    meta = _read_profile_meta(account.root)
+    if str(meta.get(META_SOURCE) or "") != SOURCE_LOCAL_POOL:
+        return None
+    wanted = str(meta.get(META_POOL_ACCOUNT_ID) or "")
+    if not wanted:
+        return None
+    card = minimax_local_pool.read_card(str(meta.get(META_POOL_FILE) or ""))
+    if card is not None and minimax_local_pool.card_id(card) == wanted:
+        return card
+    # Файла нет (или он переименован) — ищем по идентификатору.
+    for candidate in minimax_local_pool.read_cards():
+        if minimax_local_pool.card_id(candidate) == wanted:
+            return candidate
+    return None
+
+
+def _work_area_profile(accounts: List[MinimaxAccount]) -> Optional[MinimaxAccount]:
+    """Профиль рабочей области (тот, в котором мы работаем)."""
+    area = (os.getenv(ENV_WORK_AREA) or DEFAULT_WORK_AREA).strip() or DEFAULT_WORK_AREA
+    for account in accounts:
+        if account.name == area:
+            return account
+    root = accounts_root() / area
+    if root.is_dir():
+        return MinimaxAccount(name=area, root=root)
+    return None
+
+
+def materialize_pool_profile(card: Dict[str, Any]) -> Optional[MinimaxAccount]:
+    """Поставить аккаунт из локального пула в рабочую область.
+
+    Рабочая область **одна** (заказ владельца 14.11): токен нового аккаунта
+    **перезаписывает** токен-стор области, а не создаёт новый профиль, — путь
+    области постоянен, значит и ключ записи токена (он выводится из пути)
+    остаётся верным.
+
+    В отличие от аренды у Кармана, ``karman_account_id`` здесь **не пишется**:
+    идентификатор пула — почта, а не число, а ``discover_accounts`` ждёт целое
+    (иначе он падает на ``int('0114@id45d.myjino.ru')``). Идентификатор пула
+    лежит в отдельном поле ``pool_account_id``.
+    """
+    data = card.get("data") or {}
+    access = str(data.get("access_token") or "").strip()
+    if not access:
+        return None
+    refresh = str(data.get("refresh_token") or "").strip()
+    area_name = (os.getenv(ENV_WORK_AREA) or DEFAULT_WORK_AREA).strip() or DEFAULT_WORK_AREA
+    root = accounts_root() / area_name
+    account = MinimaxAccount(name=root.name, root=root, email=str(data.get("email") or ""))
+    if not write_access_token(
+        account,
+        access,
+        _card_expires_at_ms(data),
+        refresh,
+    ):
+        return None
+    try:
+        previous_meta = _read_profile_meta(root)
+        meta = {
+            META_SOURCE: SOURCE_LOCAL_POOL,
+            META_POOL_ACCOUNT_ID: minimax_local_pool.card_id(card),
+            META_POOL_FILE: Path(str(card.get("path") or "")).name,
+            "email": str(data.get("email") or ""),
+            "updated_at_ms": int(time.time() * 1000),
+        }
+        # Общее состояние пула переживает смену аккаунта (иначе каждый новый
+        # аккаунт обнулял бы счётчики — пул снова сжигался бы).
+        for key in SHARED_META_KEYS:
+            if key in previous_meta:
+                meta[key] = previous_meta[key]
+        (root / PROFILE_META_NAME).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+    logger.info(
+        "minimax: рабочая область переведена на аккаунт пула %s",
+        minimax_local_pool.card_id(card),
+    )
+    return account
+
+
+def _card_is_held_by_other(card: Optional[Dict[str, Any]]) -> bool:
+    """Занял ли карточку **кто-то другой** (десктоп).
+
+    Пул общий: пока мы работаем на аккаунте, срок занятости (60 мин) может
+    истечь, и десктоп вправе взять тот же аккаунт. Метка ``busy_by`` тогда
+    не наша (``minigen-lite`` вместо ``sarafan``) — по ней мы это и видим.
+    """
+    if not card:
+        return False
+    data = card.get("data") or {}
+    if not bool(data.get("busy")):
+        return False
+    by = str(data.get("busy_by") or "").strip()
+    return bool(by) and by != minimax_local_pool.BUSY_BY
+
+
+def _card_busy_remaining_ms(card: Optional[Dict[str, Any]]) -> int:
+    """Сколько миллисекунд осталось до конца занятости карточки (0 — истекла)."""
+    if not card:
+        return 0
+    raw = str((card.get("data") or {}).get("busy_until") or "").strip()
+    if not raw:
+        return 0
+    try:
+        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return int(moment.timestamp() * 1000 - time.time() * 1000)
+    except ValueError:
+        return 0
+
+
+def _pool_enabled() -> bool:
+    """Включён ли локальный пул как **источник** аккаунтов.
+
+    Включается **явно**: переменной ``MINIMAX_LOCAL_POOL`` (путь к каталогу пула)
+    в окружении юнита. Не «каталог случайно нашёлся», а «источник назначен».
+
+    ⚠️ **Почему не «каталог есть»:** пул лежит на машине постоянно, и молча
+    перехватывал бы источник у кода, который о нём не знает: тесты аренды у
+    Кармана (они о пуле не знают) начали бы ходить в локальный пул и падать
+    (замер 14.12: 25 упавших тестов, все — одна причина). Источник аккаунтов
+    — это решение конфигурации, а не факт на диске.
+    """
+    raw = (os.getenv("MINIMAX_LOCAL_POOL") or "").strip()
+    return bool(raw) and minimax_local_pool.available()
+
+
+def _current_pool_card() -> Optional[Dict[str, Any]]:
+    """Карточка аккаунта, установленного в рабочей области (общий выбор).
+
+    Источник правды — метаданные профиля рабочей области: там лежит
+    ``pool_account_id`` того аккаунта, чей токен стоит в области. Читаем
+    **одну** карточку (по имени файла), а не весь каталог.
+    """
+    meta = _read_profile_meta(_work_area_root())
+    if str(meta.get(META_SOURCE) or "") != SOURCE_LOCAL_POOL:
+        return None
+    wanted = str(meta.get(META_POOL_ACCOUNT_ID) or "")
+    if not wanted:
+        return None
+    card = minimax_local_pool.read_card(str(meta.get(META_POOL_FILE) or ""))
+    if card is not None and minimax_local_pool.card_id(card) == wanted:
+        return card
+    for candidate in minimax_local_pool.read_cards():
+        if minimax_local_pool.card_id(candidate) == wanted:
+            return candidate
+    return None
+
+
+def _clear_current_pool_account() -> None:
+    """Забыть текущий аккаунт (он сгорел) — следующий вызов возьмёт новый."""
+    root = _work_area_root()
+    meta = _read_profile_meta(root)
+    if not meta:
+        return
+    meta[META_POOL_ACCOUNT_ID] = ""
+    meta[META_POOL_FILE] = ""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / PROFILE_META_NAME).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+@contextmanager
+def _pool_switch_lock(timeout_sec: float = 30.0, stale_sec: float = 120.0):
+    """Замок на смену аккаунта (общий для всех воркеров).
+
+    Рабочая область одна, а воркеров два (`celery` и `wave`), и каждый может
+    в любой момент решить, что аккаунт сгорел, и взять следующий. Без замка
+    два воркера брали **одну** карточку и перетирали токен-стор друг друга
+    (находка ревью 14.12).
+
+    Замок — эксклюзивный файл (как у сторожа): создаётся с ``O_EXCL`` и
+    снимается в ``finally``. Протухший замок (файл старше ``stale_sec``)
+    снимается: иначе упавший процесс заморозил бы смену аккаунта навсегда.
+    """
+    lock_path = accounts_root() / ".pool-switch.lock"
+    deadline = time.monotonic() + timeout_sec
+    handle = None
+    while True:
+        try:
+            handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            break
+        except FileExistsError:
+            age = 0.0
+            try:
+                age = time.time() - os.path.getmtime(str(lock_path))
+            except OSError:
+                age = 0.0
+            if age > stale_sec:
+                try:
+                    os.unlink(str(lock_path))
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() > deadline:
+                logger.warning(
+                    "minimax: не дождались замка смены аккаунта (%.0f с) — работаем как есть",
+                    timeout_sec,
+                )
+                yield
+                return
+            time.sleep(0.2)
+        except OSError:
+            break
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                os.close(handle)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(lock_path))
+        except OSError:
+            pass
+
+
+def _chat_local_pool(
+    accounts: List[MinimaxAccount], pool_ready: bool = False, **kwargs: Any
+) -> Dict[str, Any]:
+    """Работа на аккаунтах из локального пула.
+
+    **Контракт владельца (14.12.2026):**
+
+    * единственный источник аккаунтов — локальный пул (``pool.json`` + карточки);
+    * **очки не считаем**: пригодность определяется **фактом работы** (ответом
+      вендора), а не счётчиком в карточке — счётчик может показывать ноль у
+      рабочего аккаунта;
+    * сегодняшний аккаунт повторно сегодня не берём (учёт ведёт пул:
+      ``used_on``/``last_used_at`` в карточке + ``pool/used-YYYY-MM-DD.json``);
+    * отказ вендора («аккаунт пустой» / протухший вход) ⇒ освобождаем карточку,
+      отмечаем использованной сегодня и берём **следующий** — задача из-за
+      одного плохого аккаунта не теряется;
+    * пока аккаунт выдан — он занят (``busy``/``busy_until``/``busy_by``), чтобы
+      десктоп и Сарафан не подставили один и тот же аккаунт одновременно.
+
+    **Сетевой отказ ротацией не лечится:** следующий аккаунт упрётся в ту же
+    сеть, поэтому на нём мы не тратим аккаунт и уходим с причиной
+    ``network_error`` — платная страховка за такой отказ не включается.
+    """
+    system = str(kwargs.get("system") or "")
+    user = str(kwargs.get("user") or "")
+    if not user.strip():
+        return {"ok": False, "reason": "empty_prompt"}
+
+    if not pool_ready and not _pool_enabled():
+        return {
+            "ok": False,
+            "reason": REASON_LOCAL_POOL_UNAVAILABLE,
+            "detail": "локальный пул недоступен: %s"
+            % (minimax_local_pool.last_error() or "каталога пула нет"),
+            "tried_accounts": [],
+            "source": SOURCE_LOCAL_POOL,
+        }
+
+    try:
+        max_attempts = max(1, int(os.getenv(ENV_LOCAL_MAX_ATTEMPTS) or DEFAULT_LOCAL_MAX_ATTEMPTS))
+    except ValueError:
+        max_attempts = DEFAULT_LOCAL_MAX_ATTEMPTS
+    try:
+        busy_minutes = max(1, int(os.getenv(ENV_LOCAL_BUSY_MINUTES) or DEFAULT_LOCAL_BUSY_MINUTES))
+    except ValueError:
+        busy_minutes = DEFAULT_LOCAL_BUSY_MINUTES
+
+    tried: List[str] = []
+    skip_ids: set = set()
+    last_reason = "accounts_exhausted"
+    last_detail = ""
+
+    # Аккаунт, который уже стоит в рабочей области, — наш: заново его не берём.
+    current = _work_area_profile(accounts)
+    card = _pool_card_for_account(current)
+
+    def _call(account: MinimaxAccount) -> Tuple[bool, str, Dict[str, Any]]:
+        ok, content, details = run_classification(
+            account,
+            system=system,
+            user=user,
+            timeout=kwargs.get("timeout"),
+            task=task_text_for(str(kwargs.get("label") or ""), str(kwargs.get("task") or "")),
+        )
+        record_usage(
+            account,
+            ok=ok,
+            reason="" if ok else str(details.get("reason") or "engine_failed"),
+            detail="" if ok else str(details.get("detail") or ""),
+            points=int(details.get("points") or 0),
+            posts=int(kwargs.get("posts") or 0),
+            usage=details.get("usage"),
+            duration_ms=int(details.get("elapsed_ms") or 0),
+            label=str(kwargs.get("label") or ""),
+            attempts=len(tried),
+            source=SOURCE_LOCAL_POOL,
+            pool_account=str(minimax_local_pool.card_id(card) if card else ""),
+        )
+        return ok, content, details
+
+    def _ok_result(
+        account: MinimaxAccount, content: str, details: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Успешный ответ: пул жив, общие паузы снимаем."""
+        _write_shared_meta(
+            {
+                META_DRY_FAILURES: 0,
+                META_PAUSE_UNTIL: 0,
+                META_KARMAN_DOWN_UNTIL: 0,
+                META_DOWN_SINCE: 0,
+                META_POOL_DEAD_UNTIL: 0,
+            }
+        )
+        return {
+            "ok": True,
+            "content": content,
+            "model": details.get("model") or os.getenv(ENV_MODEL) or DEFAULT_MODEL,
+            "usage": details.get("usage") or {},
+            "account": account.name,
+            "source": SOURCE_LOCAL_POOL,
+            "pool_account": str(minimax_local_pool.card_id(card) if card else ""),
+            "attempts": len(tried),
+            "duration_ms": int(details.get("elapsed_ms") or 0),
+        }
+
+    for _attempt in range(max_attempts + 1):
+        # ── 1. Аккаунт на руках ────────────────────────────────────────────
+        #
+        # Текущий аккаунт — общий для всех воркеров (он стоит в рабочей
+        # области). Смена аккаунта идёт **под замком**: два воркера, взявшие
+        # одну карточку, перетирали бы токен-стор друг друга.
+        card = _current_pool_card()
+        if card is not None and _card_is_held_by_other(card):
+            # Пул общий: пока мы работали, срок занятости истёк и аккаунт взял
+            # десктоп. На чужом аккаунте не работаем — берём следующий.
+            logger.warning(
+                "minimax: аккаунт пула %s взял другой клиент (%s) — берём следующий",
+                minimax_local_pool.card_id(card),
+                str((card.get("data") or {}).get("busy_by") or "?"),
+            )
+            skip_ids.add(minimax_local_pool.card_id(card))
+            card = None
+        if card is None:
+            with _pool_switch_lock():
+                card = _current_pool_card()
+                if card is not None and _card_is_held_by_other(card):
+                    skip_ids.add(minimax_local_pool.card_id(card))
+                    card = None
+                if card is None:
+                    picked, why = minimax_local_pool.pick(skip_ids)
+                    if picked is None:
+                        last_reason = "accounts_exhausted"
+                        last_detail = why
+                        # Пул исчерпан: подряд пустых аккаунтов много — это
+                        # «пул мёртв», и волна должна уйти платной страховке,
+                        # а не жечь пул дальше (предохранитель ADR-0017).
+                        dry_failures = _note_dry_failure()
+                        if dry_failures >= _dead_streak_limit():
+                            _write_shared_meta(
+                                {
+                                    META_DRY_FAILURES: 0,
+                                    META_POOL_DEAD_UNTIL: int(
+                                        time.time() * 1000 + _pool_dead_ttl() * 1000
+                                    ),
+                                }
+                            )
+                            last_reason = "pool_dead"
+                            last_detail = "%s; %d аккаунтов подряд без очков — пул мёртв" % (
+                                why,
+                                dry_failures,
+                            )
+                            logger.warning(
+                                "minimax: %d аккаунтов подряд без очков — пул мёртв, "
+                                "волна уходит в платную страховку",
+                                dry_failures,
+                            )
+                        break
+                    account_id = minimax_local_pool.card_id(picked)
+                    installed = materialize_pool_profile(picked)
+                    if installed is None:
+                        # Токен не записался — это **наша** ошибка (диск), а не
+                        # аккаунт: карточку не жжём, просто берём следующую.
+                        minimax_local_pool.release_busy(picked, reason="токен не записался")
+                        skip_ids.add(account_id)
+                        tried.append(account_id)
+                        last_reason = "account_not_authorized"
+                        last_detail = "не удалось поставить токен аккаунта %s" % account_id
+                        continue
+                    # Аккаунт выдан: он занят и он использован сегодня.
+                    minimax_local_pool.mark_busy(picked, minutes=busy_minutes)
+                    minimax_local_pool.mark_used(picked, reason="выдан Сарафаном")
+                    card = picked
+                    current = installed
+                    logger.info(
+                        "minimax: взят аккаунт пула %s (%s)",
+                        account_id,
+                        why,
+                    )
+        else:
+            # Аккаунт наш. Продлеваем hold, только если он скоро истекает:
+            # перезапись карточки (и пересчёт индекса пула) на каждом вызове
+            # не нужна, а держать аккаунт занятым, пока мы на нём работаем,
+            # — нужно.
+            if _card_busy_remaining_ms(card) < (busy_minutes * 60 * 1000) // 2:
+                minimax_local_pool.mark_busy(card, minutes=busy_minutes)
+        if current is None:
+            current = _work_area_profile(accounts)
+        if current is None:
+            last_reason = "no_accounts"
+            last_detail = "нет рабочей области для аккаунта пула"
+            break
+
+        # ── 2. Вызов ──────────────────────────────────────────────────────
+        tried.append(minimax_local_pool.card_id(card) if card else current.name)
+        ok, content, details = _call(current)
+        if ok:
+            return _ok_result(current, content, details)
+
+        reason = str(details.get("reason") or "engine_failed")
+        detail = str(details.get("detail") or "")
+        last_reason = reason
+        last_detail = detail
+
+        # Сеть: аккаунт ни при чём, ротация бессмысленна, платить нельзя.
+        if reason in NETWORK_REASONS:
+            logger.warning(
+                "minimax: сетевой отказ (%s: %s) — аккаунт не трогаем, повторим позже",
+                reason,
+                detail[:120],
+            )
+            return {
+                "ok": False,
+                "reason": reason,
+                "detail": detail,
+                "tried_accounts": tried,
+                "source": SOURCE_LOCAL_POOL,
+            }
+
+        # ── Отказ про аккаунт — или нет? ────────────────────────────────────
+        #
+        # **Ротация только когда отказ про аккаунт.** Всё остальное (слоты,
+        # память, сам CLI, пустой ответ, наш сбой) — следующий аккаунт дал бы
+        # тот же отказ, а карточка сгорела бы зря. Прежний пул (`_chat_local`)
+        # так и делал: на не-квотном отказе — `break`, аккаунт не трогаем.
+        #
+        # ⚠️ Перечень «про аккаунт» — **белый список**, а не чёрный: список
+        # причин отказа у движка длинный (`cli_slot_busy`, `insufficient_memory`,
+        # `conversation_history`, `exec_failed`, `engine_failed`…), и каждая
+        # забытая в чёрном списке причина сжигала карточку (находка ревью
+        # 14.12: 50 карточек за один прогон тестов).
+        if reason not in ("quota_exhausted", "auth_expired"):
+            logger.warning(
+                "minimax: отказ не про аккаунт (%s: %s) — аккаунт не трогаем",
+                reason,
+                detail[:120],
+            )
+            return {
+                "ok": False,
+                "reason": reason,
+                "detail": detail,
+                "tried_accounts": tried,
+                "source": SOURCE_LOCAL_POOL,
+            }
+
+        # Протухший вход: различаем «сломана сессия CLI» и «мертва пара токенов».
+        #
+        # Честный признак живости токена — ``credit/details`` (панель вендора
+        # отдаёт HTTP 500 всем, поэтому «панель не отвечает» ≠ «токен мёртв»).
+        # Если токен **жив**, то сломана сессия CLI: чиним сбросом состояния и
+        # повторяем (как при «диалог не сохранился»), вход перевыпускать не
+        # надо. Если токен **мёртв** (401/``invalid_grant``) — пара одноразовая,
+        # входим заново по паролю.
+        if reason == "auth_expired":
+            access = str((card.get("data") or {}).get("access_token") or "") if card else ""
+            alive, alive_why = minimax_local_pool.token_alive(access)
+            need_reauth = not alive
+            if alive:
+                logger.warning(
+                    "minimax: вход отвергнут, но токен жив (%s) — сбрасываю состояние CLI "
+                    "и повторяю вызов",
+                    alive_why[:80],
+                )
+                current = _work_area_profile(accounts) or current
+                _reset_cli_state(current.data_dir)
+                tried.append(minimax_local_pool.card_id(card) if card else current.name)
+                ok2, content2, details2 = _call(current)
+                if ok2:
+                    return _ok_result(current, content2, details2)
+                reason2 = str(details2.get("reason") or "engine_failed")
+                detail2 = str(details2.get("detail") or "")
+                last_reason = reason2
+                last_detail = detail2
+                if reason2 == "quota_exhausted":
+                    # Очки кончились — вход тут ни при чём. Ротация, но **не**
+                    # переавторизация: вход по паролю на аккаунте без очков —
+                    # лишний логин вендору и лишняя сожжённая карточка.
+                    need_reauth = False
+                elif reason2 == "auth_expired":
+                    need_reauth = True
+                else:
+                    return {
+                        "ok": False,
+                        "reason": reason2,
+                        "detail": detail2,
+                        "tried_accounts": tried,
+                        "source": SOURCE_LOCAL_POOL,
+                    }
+            else:
+                logger.warning(
+                    "minimax: пара токенов мертва (%s) — переавторизация по паролю",
+                    alive_why[:80],
+                )
+            if need_reauth:
+                reauthed, why_reauth = minimax_local_pool.reauth(card)
+                if reauthed:
+                    fresh = _pool_card_for_account(current) or card
+                    card = fresh
+                    installed = materialize_pool_profile(card)
+                    if installed is not None:
+                        current = installed
+                        tried.append(minimax_local_pool.card_id(card))
+                        ok2, content2, details2 = _call(current)
+                        if ok2:
+                            return _ok_result(current, content2, details2)
+                        reason2 = str(details2.get("reason") or "engine_failed")
+                        detail2 = str(details2.get("detail") or "")
+                        last_reason = reason2
+                        last_detail = detail2
+                        if reason2 not in ("quota_exhausted", "auth_expired"):
+                            return {
+                                "ok": False,
+                                "reason": reason2,
+                                "detail": detail2,
+                                "tried_accounts": tried,
+                                "source": SOURCE_LOCAL_POOL,
+                            }
+                else:
+                    logger.warning("minimax: переавторизация не удалась (%s)", why_reauth)
+        # Причина для отметки карточки — актуальная (после попытки починки).
+        reason = last_reason
+        detail = last_detail
+
+        # Отказ по очкам («аккаунт пустой») или нерабочий вход: карточку
+        # освобождаем, аккаунт отмечаем использованным сегодня и берём следующий.
+        #
+        # Всё под **замком смены аккаунта**: рабочая область одна, и второй
+        # воркер в это время не должен поставить свой аккаунт (иначе карточка
+        # освободится не у того аккаунта, который стоит в области).
+        with _pool_switch_lock():
+            installed_id = minimax_local_pool.card_id(card) if card else ""
+            current_id = ""
+            current_card = _current_pool_card()
+            if current_card is not None:
+                current_id = minimax_local_pool.card_id(current_card)
+            if current_id and current_id == installed_id:
+                minimax_local_pool.release_busy(card, reason=reason)
+                minimax_local_pool.mark_used(card, reason=reason)
+                _clear_current_pool_account()
+        account_id = minimax_local_pool.card_id(card) if card else ""
+        if account_id:
+            skip_ids.add(account_id)
+        logger.warning(
+            "minimax: аккаунт пула %s больше не работает (%s: %s) — берём следующий",
+            account_id or "?",
+            reason,
+            detail[:120],
+        )
+        # Аккаунт кончился без единого токена — счётчик «пустых подряд». На
+        # десяти таких подряд пул считается мёртвым и волна уходит в платную
+        # страховку, а не жжёт пул дальше (предохранитель ADR-0017).
+        dry_failures = _note_dry_failure()
+        if dry_failures >= _dead_streak_limit():
+            _write_shared_meta(
+                {
+                    META_DRY_FAILURES: 0,
+                    META_POOL_DEAD_UNTIL: int(time.time() * 1000 + _pool_dead_ttl() * 1000),
+                }
+            )
+            return {
+                "ok": False,
+                "reason": "pool_dead",
+                "detail": "%d аккаунтов подряд без очков — пул мёртв" % dry_failures,
+                "tried_accounts": tried,
+                "source": SOURCE_LOCAL_POOL,
+            }
+        card = None
+        current = None
+
+    return {
+        "ok": False,
+        "reason": last_reason,
+        "detail": last_detail,
+        "tried_accounts": tried,
+        "source": SOURCE_LOCAL_POOL,
+    }
+
+
 def chat(**kwargs: Any) -> Dict[str, Any]:
     """Вызов модели через пул аккаунтов MiniMax Code.
 
@@ -2592,10 +3457,15 @@ def chat(**kwargs: Any) -> Dict[str, Any]:
     ``{"ok": True, "content": ..., "model": ..., "usage": ...}`` либо
     ``{"ok": False, "reason": ..., "detail": ...}``.
 
-    **Кто выбирает аккаунт.** Если ручки учёта у Кармана настроены, аккаунт
-    выбирает Карман: он же ведёт статистику и знает, что уже израсходовано.
-    Мы активируем выданный аккаунт и работаем на нём. Если ручек нет — работаем
-    своим пулом и своей ротацией (как до аренды).
+    **Кто выбирает аккаунт.** По решению владельца от 14.12.2026 источник —
+    **локальный пул** (``modules/minimax_local_pool.py``): карточки и индекс
+    ``pool.json`` на этой машине. Карман в роли выдачи не участвует: его база
+    недоступна, а механизма освобождения занятости там нет. Но его
+    недоступность мы **фиксируем** (``karman_unavailable`` в журнале и в файле
+    статуса источника) — это внешний недоступ, а не наша авария.
+
+    Если пула на машине нет — остаётся аренда у Кармана, а если и её нет —
+    собственные профили CLI со своей ротацией.
 
     **Правила роли подмешиваются здесь** (``modules.agent_rules``): это единая
     точка входа для всех ролей, и тут известна метка роли (``label``). Правки
@@ -2618,6 +3488,13 @@ def chat(**kwargs: Any) -> Dict[str, Any]:
 
     accounts = discover_accounts()
     lease = karman_minimax.enabled()
+    pool_ready = _pool_enabled()
+    if pool_ready:
+        # Локальный пул — единственный источник. Статус внешнего источника
+        # (Кармана) пишем при этом: «karman_unavailable» — это внешний недоступ,
+        # а не наша авария, и работа продолжается на пуле.
+        _karman_status()
+        return _chat_local_pool(accounts, pool_ready=True, **kwargs)
     if not accounts and not lease:
         return {"ok": False, "reason": "no_accounts"}
 

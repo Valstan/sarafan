@@ -68,6 +68,7 @@ DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 FLOW_LABELS: Dict[str, str] = {
     "headless": "Классификация постов",
     "post_rewrite": "Переписывание постов",
+    "ad_judge": "Судья объявлений",
     "daily_digest": "Вечерний сборник",
     "conveyor": "Конвейер сайтов",
     "ai_drafter": "Черновики уведомлений",
@@ -84,6 +85,17 @@ ENGINE_LABELS: Dict[str, str] = {
     "opencode": "Опенкод (бесплатно)",
     "unknown": "Неизвестно",
 }
+
+
+#: Потоки, расход которых входит в **потолок** платных вызовов
+#: (``CLASSIFIER_PAID_DAILY_CALLS``).
+#:
+#: ⚠️ **Список один на всех** — и гейт потолка, и панель. Раньше гейт считал
+#: только ``headless`` (классификацию), а панель — все платные потоки: две
+#: разные величины об одном числе, и человек в панели видел «12 / потолок 10»,
+#: тогда как движок при этом ещё пропускал вызов. Принцип «одна память»: список
+#: живёт здесь, а потребители им пользуются.
+PAID_LABELS: Tuple[str, ...] = ("headless", "post_rewrite", "ad_judge")
 
 
 def flow_label(label: str) -> str:
@@ -334,7 +346,9 @@ _COUNT_TAIL_BYTES = 4 * 1024 * 1024
 
 #: Кэш счётчика в процессе: пересчёт раз в минуту. Счётчик нужен на каждый
 #: отказ движка, а читать журнал на каждом — лишний I/O в самый горячий момент.
-_count_cache: Dict[Tuple[str, str], Tuple[float, int]] = {}
+#: Ключ — (день, метка, кортеж меток): один и тот же фильтр по-разному собранный
+#: (список и кортеж) — разные счётчики, а пустой фильтр — отдельный счёт.
+_count_cache: Dict[Tuple[str, str, Tuple[str, ...]], Tuple[float, Any]] = {}
 
 
 def summarize(
@@ -388,29 +402,81 @@ def summarize(
     }
 
 
-def count_paid_calls(day: str = "", label: str = "headless", max_age: float = 60.0) -> int:
+def _paid_rows(day: str) -> List[Dict[str, Any]]:
+    """Платные вызовы за московские сутки — строки журнала.
+
+    Платный движок один — ``deepseek``; поток (метка) внутри строки отвечает на
+    вопрос «зачем звали», а не «кто платил».
+    """
+    return [
+        row
+        for row in read_records(days=2, max_bytes=_COUNT_TAIL_BYTES)
+        if str(row.get("day") or "") == day and str(row.get("engine") or "") == "deepseek"
+    ]
+
+
+def count_paid_calls(
+    day: str = "",
+    label: str = "",
+    labels: Optional[Iterable[str]] = None,
+    max_age: float = 60.0,
+) -> int:
     """Сколько платных вызовов ушло за московские сутки.
 
     Считается по журналу, а не по своему счётчику: значит, что видит человек в
     панели, и что реально потрачено, — одна и та же величина.
+
+    **Что считаем.** Платный вызов — это движок ``deepseek``; метка (поток)
+    говорит, *какой* расход мы считаем:
+
+    * ``label="headless"`` — только классификация постов (старая семантика,
+      ею пользуется потолок движка);
+    * ``labels=["headless", "post_rewrite"]`` — любой из перечисленных потоков;
+    * без метки — **весь** платный расход за сутки, любой поток: потолок
+      денег должен видеть всё (переписывание постов, судья объявлений), а не
+      только классификацию.
+
+    Пустой набор меток (и пустая ``label``) — фильтра нет: считаем всё.
     """
     target = day or msk_today()
-    key = (target, str(label or ""))
+    wanted = tuple(str(x) for x in labels) if labels else ()
+    key = (target, str(label or ""), wanted)
     cached = _count_cache.get(key)
     now = time.monotonic()
-    if cached and (now - cached[0]) < max_age:
-        return cached[1]
+    if cached and (now - cached[0]) < max_age and isinstance(cached[1], int):
+        return int(cached[1])
+    allowed = set(wanted)
+    if label:
+        allowed.add(str(label))
     n = 0
-    for row in read_records(days=2, max_bytes=_COUNT_TAIL_BYTES):
-        if str(row.get("day") or "") != target:
-            continue
-        if str(row.get("engine") or "") != "deepseek":
-            continue
-        if label and str(row.get("label") or "") != label:
+    for row in _paid_rows(target):
+        if allowed and str(row.get("label") or "") not in allowed:
             continue
         n += 1
     _count_cache[key] = (now, n)
     return n
+
+
+def paid_calls_by_label(day: str = "", max_age: float = 60.0) -> Dict[str, int]:
+    """Платные вызовы за московские сутки, разбивка по потокам.
+
+    ``{"headless": 12, "post_rewrite": 3, "ad_judge": 1}`` — ключи те же
+    метки, что в журнале; человеческое название потока даёт :func:`flow_label`.
+    """
+    target = day or msk_today()
+    # Ключ не может совпасть с ключом `count_paid_calls`: там ключ — (день, метка,
+    # набор меток), а здесь набор меток — заведомо несуществующий.
+    key = (target, "", ("__by_label__",))
+    cached = _count_cache.get(key)
+    now = time.monotonic()
+    if cached and (now - cached[0]) < max_age:
+        return dict(cached[1])
+    counts: Dict[str, int] = {}
+    for row in _paid_rows(target):
+        name = str(row.get("label") or "")
+        counts[name] = counts.get(name, 0) + 1
+    _count_cache[key] = (now, dict(counts))
+    return dict(counts)
 
 
 __all__ = [
@@ -422,6 +488,7 @@ __all__ = [
     "flow_label",
     "msk_day",
     "msk_today",
+    "paid_calls_by_label",
     "read_records",
     "record",
     "usage_log_path",

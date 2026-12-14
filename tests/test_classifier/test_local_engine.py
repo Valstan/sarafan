@@ -574,6 +574,9 @@ def test_panel_shows_who_answered_and_what_is_alive():
         "c-engine-now",
         "c-v-24h",
         "c-minimax",
+        "c-paid",
+        "c-paid-sub",
+        "c-paid-flows",
         "c-last",
         "models-box",
         "engine-days-box",
@@ -646,6 +649,83 @@ def test_panel_explains_how_quality_is_counted():
     assert "согласен" in html
     assert "Доля согласия" in html
     assert "по движку" in html
+
+
+def test_panel_shows_paid_spend_and_limit(tmp_path, monkeypatch):
+    """Панель показывает весь платный расход и потолок — по всем потокам.
+
+    Раньше потолок (`CLASSIFIER_PAID_DAILY_CALLS`) считался только по потоку
+    классификации, а панель о нём вообще молчала: человек видел «потолок не
+    выбран», хотя деньги по переписыванию постов и суду объявлений уже
+    потрачены.
+    """
+    import asyncio
+
+    from modules import neural_usage
+    from modules.classifier import engine_panel
+
+    log = tmp_path / "neural.jsonl"
+    monkeypatch.setenv("NEURAL_USAGE_LOG", str(log))
+    monkeypatch.setenv("CLASSIFIER_PAID_DAILY_CALLS", "5")
+    neural_usage._count_cache.clear()
+    now = datetime.now(timezone.utc).isoformat()
+    log.write_text(
+        "\n".join(
+            json.dumps(row, ensure_ascii=False)
+            for row in (
+                {"ts": now, "engine": "deepseek", "label": "headless", "ok": True},
+                {"ts": now, "engine": "deepseek", "label": "post_rewrite", "ok": True},
+                {"ts": now, "engine": "deepseek", "label": "ad_judge", "ok": True},
+                {"ts": now, "engine": "minimax", "label": "headless", "ok": True},
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    class _Result:
+        def all(self):
+            return []
+
+        def scalar(self):
+            return None
+
+    class _Session:
+        async def execute(self, *args, **kwargs):
+            return _Result()
+
+    data = asyncio.run(engine_panel.stats(_Session()))
+
+    assert data["paid_calls_today"] == 3
+    assert data["paid_limit"] == 5
+    assert data["paid_by_label"] == {"headless": 1, "post_rewrite": 1, "ad_judge": 1}
+    assert data["paid_left"] == 2
+    # Разбивка — человеческими названиями потоков, а не метками журнала.
+    flows = {f["flow"]: f["calls"] for f in data["paid_flows"]}
+    assert flows == {
+        "Классификация постов": 1,
+        "Переписывание постов": 1,
+        "Судья объявлений": 1,
+    }
+
+    # Без потолка (дефолт) остатка нет — и панель говорит об этом словами.
+    monkeypatch.delenv("CLASSIFIER_PAID_DAILY_CALLS", raising=False)
+    data = asyncio.run(engine_panel.stats(_Session()))
+    assert data["paid_limit"] == 0
+    assert data["paid_left"] is None
+
+
+def test_panel_template_shows_paid_calls_block():
+    """Блок платных вызовов должен быть и в шаблоне, и в JS — иначе цифра не дойдёт."""
+    html = (TEMPLATES_DIR / "local_engine.html").read_text(encoding="utf-8")
+    js = (REPO_ROOT / "web" / "static" / "js" / "local_engine.js").read_text(encoding="utf-8")
+    assert "Платные вызовы сегодня" in html
+    assert "paid_calls_today" in js
+    assert "paid_limit" in js
+    assert "paid_flows" in js
+    assert "потолок" in js
+    assert "осталось" in js
+    assert "потолок не задан" in js
 
 
 def test_minimax_summary_counts_success_and_reasons():

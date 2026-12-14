@@ -155,6 +155,26 @@ async function load() {
     document.getElementById("c-last").textContent = ago(d.last_verdict_at);
     document.getElementById("c-last-sub").textContent = d.last_verdict_at || "вердиктов ещё нет";
 
+    // ── Платные вызовы: потолок и расход по потокам ──
+    // Потолок денег общий на ВСЕ платные потоки, поэтому в счёт входят и
+    // классификация, и переписывание постов, и судья объявлений: раньше в счёт
+    // попадала только классификация, и человек видел «потолок не выбран»,
+    // хотя деньги уже потрачены.
+    var paidCalls = Number(d.paid_calls_today || 0);
+    var paidLimit = Number(d.paid_limit || 0);
+    document.getElementById("c-paid").textContent = paidLimit > 0
+      ? (num(paidCalls) + " / потолок " + num(paidLimit))
+      : num(paidCalls);
+    document.getElementById("c-paid-sub").textContent = paidLimit > 0
+      ? ("осталось " + num(d.paid_left))
+      : "потолок не задан";
+    var paidFlows = d.paid_flows || [];
+    document.getElementById("c-paid-flows").textContent = paidFlows.length
+      ? paidFlows.map(function (f) {
+          return esc(f.flow || f.label) + ": " + num(f.calls);
+        }).join(" · ")
+      : "платных вызовов сегодня не было";
+
     // ── Кем отвечено (30 дней) ──
     var models = d.models_30d || [];
     var total30 = 0;
