@@ -79,7 +79,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
-from modules import karman_minimax, minimax_capacity, minimax_cli_reap, minimax_local_pool
+from modules import (
+    karman_minimax,
+    minimax_capacity,
+    minimax_cli_reap,
+    minimax_failover,
+    minimax_local_pool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +111,24 @@ DEFAULT_CLI = "mcode"
 #: Таймаут одного вызова CLI.
 ENV_TIMEOUT = "MINIMAX_TIMEOUT"
 DEFAULT_TIMEOUT = 120
+#: Сколько попыток делаем на **сетевой** отказ (2-3). Сетевой отказ — это не
+#: про аккаунт, поэтому повтор идёт на том же аккаунте, без ротации.
+ENV_NET_RETRY_ATTEMPTS = "MINIMAX_NET_RETRY_ATTEMPTS"
+DEFAULT_NET_RETRY_ATTEMPTS = 3
+#: Пауза между попытками при сетевом отказе (секунды, 3-5).
+ENV_NET_RETRY_DELAY = "MINIMAX_NET_RETRY_DELAY"
+DEFAULT_NET_RETRY_DELAY = 4.0
+#: Таймаут **повторной** попытки (секунды, 60-90). Первая попытка идёт с
+#: обычным потолком (``MINIMAX_TIMEOUT``): успешные сводки занимают 107-152 с,
+#: и резать их потолком повтора нельзя. А повтор — это уже «канал не отвечает»,
+#: и там 90 с хватает с запасом.
+ENV_NET_ATTEMPT_TIMEOUT = "MINIMAX_NET_ATTEMPT_TIMEOUT"
+DEFAULT_NET_ATTEMPT_TIMEOUT = 90.0
+#: Локальный CONNECT-прокси с перебором edge-IP для CLI (``127.0.0.1:порт``).
+#: Пусто — CLI ходит к вендору сам, как раньше. Задаётся владельцем в
+#: ``config/local-stand.env``; переменные окружения читаются при старте
+#: воркеров, поэтому включение требует перезапуска контура.
+ENV_FAILOVER_PROXY = "MINIMAX_FAILOVER_PROXY"
 #: Модель по умолчанию. Формат у CLI — ``provider/model``: без префикса провайдера
 #: он отвечает «--model must use provider/model». Провайдер у моделей MiniMax —
 #: ``minimax`` (его же называет сам ``exec.result``: providerId=minimax).
@@ -1252,6 +1276,61 @@ def _classify_failure(detail: str, default: str = "engine_failed") -> str:
     return default
 
 
+def _network_retry_attempts() -> int:
+    """Сколько попыток на сетевой отказ (2-3).
+
+    Потолок намеренно узкий: сетевой отказ лечится повтором **на том же
+    аккаунте**, а не ротацией. Больше попыток — это просто дольше гореть.
+    """
+    try:
+        value = int(os.getenv(ENV_NET_RETRY_ATTEMPTS) or DEFAULT_NET_RETRY_ATTEMPTS)
+    except (TypeError, ValueError):
+        value = DEFAULT_NET_RETRY_ATTEMPTS
+    return max(2, min(3, value))
+
+
+def _network_retry_delay() -> float:
+    """Пауза между попытками при сетевом отказе (3-5 секунд).
+
+    Пауза не случайная: за это время туннель успевает сменить окно, а DNS —
+    отдать другую ротацию edge-IP.
+    """
+    try:
+        value = float(os.getenv(ENV_NET_RETRY_DELAY) or DEFAULT_NET_RETRY_DELAY)
+    except (TypeError, ValueError):
+        value = DEFAULT_NET_RETRY_DELAY
+    return max(3.0, min(5.0, value))
+
+
+def _network_attempt_timeout() -> float:
+    """Таймаут повторной попытки (60-90 секунд).
+
+    Первая попытка идёт с обычным потолком вызова (``MINIMAX_TIMEOUT``):
+    успешные сводки занимают 107-152 с, и резать их потолком повтора нельзя.
+    Повтор — это уже «канал не отвечает»: там 90 с хватает с запасом, а
+    132-162 с (как было) — это просто ожидание света в конце тоннеля.
+    """
+    try:
+        value = float(os.getenv(ENV_NET_ATTEMPT_TIMEOUT) or DEFAULT_NET_ATTEMPT_TIMEOUT)
+    except (TypeError, ValueError):
+        value = DEFAULT_NET_ATTEMPT_TIMEOUT
+    return max(60.0, min(90.0, value))
+
+
+def _vendor_channel_alive() -> Tuple[bool, str]:
+    """Жив ли канал до вендора: свежий резолв + перебор edge-IP.
+
+    Перед повтором это полезно: показывает, есть ли живой edge **сейчас**, и
+    печатает, какой именно ответил. Модуль устойчивого клиента может быть
+    недоступен (CI, другой стенд) — тогда это «не смогли проверить», а не
+    «канал мёртв».
+    """
+    try:
+        return minimax_failover.channel_alive()
+    except Exception as exc:  # noqa: BLE001 — проверка не удалась
+        return True, "проверка канала не удалась: %s: %s" % (type(exc).__name__, exc)
+
+
 def _extract_payload(stdout: str) -> Dict[str, Any]:
     """Достать из вывода CLI объект ``exec.result`` — ответ агента.
 
@@ -1470,6 +1549,23 @@ def run_classification(
             "all_proxy",
         ):
             env.pop(key, None)
+        # Локальный CONNECT-прокси с перебором edge-IP — по явному решению
+        # владельца (``MINIMAX_FAILOVER_PROXY=127.0.0.1:порт``).
+        #
+        # ⚠️ По умолчанию пусто ⇒ CLI ходит к вендору сам, как раньше. Прокси в
+        # окружении ломает вход в аккаунт (G536), поэтому включать его можно
+        # только решением владельца; переменная окружения читается при старте
+        # воркеров, то есть включение = перезапуск контура.
+        failover_proxy = (os.getenv(ENV_FAILOVER_PROXY) or "").strip()
+        if failover_proxy:
+            if "://" not in failover_proxy:
+                failover_proxy = "http://%s" % failover_proxy
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                env[key] = failover_proxy
+            env["NO_PROXY"] = "localhost,127.0.0.1,::1"
+            env["no_proxy"] = "localhost,127.0.0.1,::1"
+            # Node 24+ по умолчанию прокси из окружения не берёт.
+            env["NODE_USE_ENV_PROXY"] = "1"
         env["MCODE_CONFIG_DIR"] = str(account.config_dir)
         env["MINIMAX_DATA_DIR"] = str(account.data_dir)
         env["MAVIS_DATA_DIR"] = str(account.data_dir)
@@ -3129,12 +3225,16 @@ def _chat_local_pool(
     current = _work_area_profile(accounts)
     card = _pool_card_for_account(current)
 
-    def _call(account: MinimaxAccount) -> Tuple[bool, str, Dict[str, Any]]:
+    def _call(
+        account: MinimaxAccount,
+        timeout: Optional[float] = None,
+        attempts: Optional[int] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
         ok, content, details = run_classification(
             account,
             system=system,
             user=user,
-            timeout=kwargs.get("timeout"),
+            timeout=timeout if timeout is not None else kwargs.get("timeout"),
             task=task_text_for(str(kwargs.get("label") or ""), str(kwargs.get("task") or "")),
         )
         record_usage(
@@ -3147,7 +3247,7 @@ def _chat_local_pool(
             usage=details.get("usage"),
             duration_ms=int(details.get("elapsed_ms") or 0),
             label=str(kwargs.get("label") or ""),
-            attempts=len(tried),
+            attempts=len(tried) if attempts is None else attempts,
             source=SOURCE_LOCAL_POOL,
             pool_account=str(minimax_local_pool.card_id(card) if card else ""),
         )
@@ -3277,19 +3377,64 @@ def _chat_local_pool(
         last_detail = detail
 
         # Сеть: аккаунт ни при чём, ротация бессмысленна, платить нельзя.
+        #
+        # ⚠️ **Повтор делаем, ротацию — нет.** Замер 15.12.2026: в окне
+        # деградации туннеля все вызовы падали с `network_error` по 132-162 с,
+        # `attempts: 1` — то есть ретраев не было вовсе. Причина в транспорте
+        # (туннель теряет пакеты, DNS вендора отдаёт ротацию edge-IP, часть
+        # адресов не отвечает), а не в аккаунте: следующий аккаунт упрётся в
+        # ту же сеть и даст тот же отказ, только потратив карточку.
+        #
+        # Что делаем: 2-3 попытки на **том же** аккаунте, пауза 3-5 с, перед
+        # каждой попыткой — свежий резолв и перебор edge-IP (устойчивый клиент),
+        # таймаут повтора 60-90 с. Если после повторов причина стала не
+        # сетевой — идём в обычную логику ниже.
         if reason in NETWORK_REASONS:
-            logger.warning(
-                "minimax: сетевой отказ (%s: %s) — аккаунт не трогаем, повторим позже",
-                reason,
-                detail[:120],
-            )
-            return {
-                "ok": False,
-                "reason": reason,
-                "detail": detail,
-                "tried_accounts": tried,
-                "source": SOURCE_LOCAL_POOL,
-            }
+            net_attempts = _network_retry_attempts()
+            for net_try in range(2, net_attempts + 1):
+                delay = _network_retry_delay()
+                logger.warning(
+                    "minimax: сетевой отказ (%s: %s) — повтор %d/%d через %.1f с; "
+                    "аккаунт не трогаем",
+                    reason,
+                    detail[:120],
+                    net_try,
+                    net_attempts,
+                    delay,
+                )
+                time.sleep(delay)
+                # Свежий резолв и перебор edge-IP: печатаем, есть ли живой edge.
+                alive, why = _vendor_channel_alive()
+                logger.info("minimax: канал перед повтором %d: %s", net_try, why[:140])
+                ok, content, details = _call(
+                    current,
+                    timeout=_network_attempt_timeout(),
+                    attempts=len(tried) + net_try - 1,
+                )
+                if ok:
+                    return _ok_result(current, content, details)
+                reason = str(details.get("reason") or "engine_failed")
+                detail = str(details.get("detail") or "")
+                last_reason = reason
+                last_detail = detail
+                if reason not in NETWORK_REASONS:
+                    break
+            if reason in NETWORK_REASONS:
+                logger.warning(
+                    "minimax: сетевой отказ после %d попыток (%s: %s) — аккаунт не "
+                    "трогаем, повторим позже",
+                    net_attempts,
+                    reason,
+                    detail[:120],
+                )
+                return {
+                    "ok": False,
+                    "reason": reason,
+                    "detail": detail,
+                    "tried_accounts": tried,
+                    "source": SOURCE_LOCAL_POOL,
+                    "network_attempts": net_attempts,
+                }
 
         # ── Отказ про аккаунт — или нет? ────────────────────────────────────
         #

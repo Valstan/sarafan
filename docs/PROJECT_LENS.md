@@ -93,7 +93,7 @@ HITL-классификация, автосводки, продажа рекла
 | Участок | Что делает | Где смотреть |
 |---|---|---|
 | Локальный стенд Windows | боевой контур: задачи планировщика вместо systemd-юнитов, порты, env-файл | `infra/windows/` |
-| Учётные записи и профили движка | пул MiniMax, ротация, чек-ин | `modules/minimax_engine.py`, `modules/minimax_local_pool.py`, `modules/karman_minimax.py` |
+| Учётные записи и профили движка | пул MiniMax, ротация, чек-ин | `modules/minimax_engine.py`, `modules/minimax_local_pool.py`, `modules/minimax_failover.py`, `modules/karman_minimax.py` |
 | Скрипты администратора | проба, деплой, бэкап, дедкод, диагностика | `scripts/` |
 | Мониторинг и метрики | `/metrics`, Prometheus, сторож ленты | `monitoring/`, `middleware/` |
 | Приём радара и горячая линия | приём заявок, приём телеграм-каналов | `scripts/radar_intake_daemon.py`, `hotline/` |
