@@ -145,7 +145,10 @@ async def fetch_corrections(session, *, limit: int = 200, days: int = 30) -> Lis
             select(AdNetworkVerdict)
             .where(
                 AdNetworkVerdict.ad_request_id == request.id,
-                AdNetworkVerdict.source == "agent",
+                # Агентский вердикт: и нейросети («agent»), и алгоритма
+                # («algorithm»). Правка оператора — то, что он с этим вердиктом
+                # не согласился; найти надо оба.
+                AdNetworkVerdict.source.in_(["agent", "algorithm"]),
             )
             .order_by(AdNetworkVerdict.id.desc())
             .limit(1)
@@ -264,6 +267,32 @@ async def distill(
     effective = rules_text if rules_text is not None else rules_mod.render_effective_rules()
     system = TASK_PROMPT + (effective or "").strip()
 
+    from modules.ad_network import engine as engine_mod
+
+    async def _algo_distill() -> Dict[str, Any]:
+        """Дистилляция без движка: пересчёт вердиктов и предложения по весам.
+
+        Вызывается в режиме ``algo`` (движок не зовётся вообще) и в режиме
+        ``auto``, когда нейросеть не ответила.
+        """
+        from modules.ad_network import algo_distill
+
+        result = await algo_distill.propose(session, days=days, min_corrections=min_corrections)
+        proposals = result.get("proposals") or []
+        if not proposals:
+            # Формат ответа — тот же, что у нейросетевой ветки: ``recorded``
+            # это словарь ``{recorded, skipped_existing}``, а не число.
+            return {**result, "recorded": {"recorded": 0, "skipped_existing": 0}}
+        recorded = await record_proposals(session, proposals)
+        return {**result, "recorded": recorded}
+
+    if engine_mod.engine() == engine_mod.ENGINE_ALGO:
+        # Движок недоступен или выключен: предлагаем правила **без** него —
+        # алгоритмическая дистилляция пересчитывает вердикты по тексту постов
+        # и предлагает правки весов сигналов. Нейросеть при этом не зовётся
+        # вообще: продажа не должна стучаться в мёртвый движок.
+        return await _algo_distill()
+
     try:
         from modules.classifier import headless
 
@@ -280,6 +309,8 @@ async def distill(
         )
     except Exception as e:  # noqa: BLE001 — отказ движка не должен ронять прогон
         logger.warning("ad network distill: движок не ответил (%s)", e)
+        if engine_mod.engine() == engine_mod.ENGINE_AUTO:
+            return await _algo_distill()
         return {
             "ok": False,
             "reason": "engine_failed",
@@ -290,6 +321,8 @@ async def distill(
         }
 
     if not isinstance(result, dict) or not result.get("ok"):
+        if engine_mod.engine() == engine_mod.ENGINE_AUTO:
+            return await _algo_distill()
         return {
             "ok": False,
             "reason": (result or {}).get("reason") if isinstance(result, dict) else "unknown",

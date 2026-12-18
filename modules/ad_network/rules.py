@@ -59,6 +59,15 @@ _LEARNED_LINE = re.compile(
 #: Метка правила в файле: ``(id=7)`` — по ней правило ищется при согласовании.
 _LEARNED_ID = re.compile(r"\(id=(\d+)\)")
 
+#: Метка **алгоритмического** правила в выученном слое: ``[algo]``.
+#:
+#: Обычное правило выученного слоя — это текст для промпта нейросети. Алгоритмическое
+#: правило — это машиночитаемая правка веса сигнала:
+#: ``[algo] signal=trash.greeting weight=1 reason=приветствия ловят местные новости``.
+#: Оно действует только в алгоритмическом разборе и только со статусом
+#: ``[approved]`` — машина предлагает, человек решает (ADR-0005).
+ALGO_MARKER = "[algo]"
+
 
 def get_rules_dir() -> Path:
     """Каталог правил: env ``AD_NETWORK_RULES_DIR`` либо ``rules/`` в корне репо."""
@@ -147,6 +156,56 @@ def render_approved_learned(rules: List[Dict[str, object]]) -> str:
         return ""
     lines = [f"{i}. {str(r.get('text') or '').strip()}" for i, r in enumerate(approved, 1)]
     return "\n".join(lines)
+
+
+def parse_algo_overrides(rules: List[Dict[str, object]]) -> List[Dict[str, object]]:
+    """Алгоритмические правила выученного слоя: «сигнал → вес».
+
+    Разбираются только **одобренные** правила с меткой ``[algo]``: черновик
+    ждёт человека и сам по себе ничего не меняет (ADR-0005). Формат строки:
+
+    ```
+    12. [approved] (id=7) [algo] signal=trash.greeting weight=1 reason=приветствия ловят новости
+    ```
+
+    ``reason`` — хвост строки (может содержать пробелы), остальное — пары
+    ``key=value``. Правило с неизвестным сигналом или нечисловым весом
+    пропускается: файл правил читает человек, опечатка не должна ронять разбор.
+    """
+    out: List[Dict[str, object]] = []
+    for rule in rules or []:
+        if str(rule.get("status") or "") != STATUS_APPROVED:
+            continue
+        text = str(rule.get("text") or "").strip()
+        if not text.startswith(ALGO_MARKER):
+            continue
+        payload = text[len(ALGO_MARKER) :].strip()
+        if not payload:
+            continue
+        head, _, tail = payload.partition(" reason=")
+        fields: Dict[str, str] = {}
+        for token in head.split():
+            key, sep, value = token.partition("=")
+            if sep and key.strip():
+                fields[key.strip()] = value.strip()
+        signal_id = fields.get("signal")
+        raw_weight = fields.get("weight")
+        if not signal_id or raw_weight is None:
+            logger.warning(
+                "правила сети: алгоритмическое правило без signal/weight пропущено: %r",
+                text[:120],
+            )
+            continue
+        try:
+            weight = int(raw_weight)
+        except ValueError:
+            logger.warning(
+                "правила сети: у алгоритмического правила нечисловой вес %r — пропущено",
+                raw_weight,
+            )
+            continue
+        out.append({"signal": signal_id, "weight": weight, "reason": tail.strip()})
+    return out
 
 
 def render_effective_rules(
@@ -268,6 +327,7 @@ def learned_rules_state(path: Optional[Path] = None) -> Dict[str, int]:
 
 
 __all__ = (
+    "ALGO_MARKER",
     "BASE_FILE",
     "LEARNED_FILE",
     "MAX_RULES_CHARS",
@@ -280,6 +340,7 @@ __all__ = (
     "learned_rules_state",
     "load_base_rules",
     "load_learned_rules",
+    "parse_algo_overrides",
     "parse_learned_rules",
     "render_approved_learned",
     "render_effective_rules",

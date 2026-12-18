@@ -1,4 +1,10 @@
-"""Тесты нейросети-судьи разбора предложек (modules/ad_network/judge.py)."""
+"""Тесты нейросети-судьи разбора предложек (modules/ad_network/judge.py).
+
+**Про имя функции.** Нейросетевой путь теперь зовётся ``neural_judge``:
+``judge`` — переключатель (``AD_NETWORK_ENGINE``: алгоритм / нейросеть / авто),
+и его тесты лежат отдельно (``test_algo_engine.py``). Здесь — только поведение
+нейросети: разбор JSON, отказ движка, правила файла в промпте.
+"""
 
 from __future__ import annotations
 
@@ -60,7 +66,7 @@ async def test_judge_returns_verdict(monkeypatch):
         }
 
     monkeypatch.setattr("modules.classifier.headless.chat", fake_chat)
-    verdict = await judge_mod.judge("Хочу разместить рекламу у вас")
+    verdict = await judge_mod.neural_judge("Хочу разместить рекламу у вас")
     assert verdict["outcome"] == "ad_request"
     assert verdict["confidence"] == 88
     assert "rules" in captured["system"].lower() or "правила" in captured["system"].lower()
@@ -74,7 +80,7 @@ async def test_judge_returns_none_when_engine_fails(monkeypatch):
         "modules.classifier.headless.chat",
         lambda **kwargs: {"ok": False, "reason": "accounts_exhausted"},
     )
-    assert await judge_mod.judge("любой текст") is None
+    assert await judge_mod.neural_judge("любой текст") is None
 
 
 @pytest.mark.asyncio
@@ -83,7 +89,7 @@ async def test_judge_returns_none_on_unparseable(monkeypatch):
         "modules.classifier.headless.chat",
         lambda **kwargs: {"ok": True, "content": "не json вовсе"},
     )
-    assert await judge_mod.judge("любой текст") is None
+    assert await judge_mod.neural_judge("любой текст") is None
 
 
 @pytest.mark.asyncio
@@ -96,13 +102,13 @@ async def test_judge_uses_file_rules(monkeypatch):
         return {"ok": True, "content": '{"outcome": "regular", "reason": "ок", "confidence": 70}'}
 
     monkeypatch.setattr("modules.classifier.headless.chat", fake_chat)
-    await judge_mod.judge("новость района", rules="ПРАВИЛО-ИЗ-ФАЙЛА")
+    await judge_mod.neural_judge("новость района", rules="ПРАВИЛО-ИЗ-ФАЙЛА")
     assert "ПРАВИЛО-ИЗ-ФАЙЛА" in captured["system"]
 
 
 @pytest.mark.asyncio
 async def test_judge_empty_text_returns_none():
-    assert await judge_mod.judge("   ") is None
+    assert await judge_mod.neural_judge("   ") is None
 
 
 def test_effective_rules_include_approved_learned_only(tmp_path, monkeypatch):

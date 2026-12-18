@@ -1,4 +1,10 @@
-"""Тесты переписки с автором рекламной заявки (modules/ad_network/dialog.py)."""
+"""Тесты переписки с автором рекламной заявки (modules/ad_network/dialog.py).
+
+**Про имя функции.** Нейросетевой путь теперь зовётся ``neural_decide_reply``:
+``decide_reply`` — переключатель (``AD_NETWORK_ENGINE``), и его тесты лежат
+отдельно (``test_algo_engine.py``). Здесь — поведение нейросетевого агента:
+разбор ответа, отказ движка, ход диалога по шагам.
+"""
 
 from __future__ import annotations
 
@@ -118,7 +124,7 @@ async def test_decide_reply_parses_verdict(monkeypatch):
             "content": '{"decision": "pays", "reply": "Отлично, оформим."}',
         },
     )
-    out = await dialog_mod.decide_reply("Готов оплатить, какие сроки?")
+    out = await dialog_mod.neural_decide_reply("Готов оплатить, какие сроки?")
     assert out["decision"] == dialog_mod.DECISION_PAYS
     assert out["reply"] == "Отлично, оформим."
 
@@ -129,7 +135,7 @@ async def test_decide_reply_unknown_decision_is_none(monkeypatch):
         "modules.classifier.headless.chat",
         lambda **kwargs: {"ok": True, "content": '{"decision": "maybe", "reply": "..."}'},
     )
-    assert await dialog_mod.decide_reply("да") is None
+    assert await dialog_mod.neural_decide_reply("да") is None
 
 
 @pytest.mark.asyncio
@@ -139,12 +145,14 @@ async def test_decide_reply_engine_failure_is_none(monkeypatch):
         "modules.classifier.headless.chat",
         lambda **kwargs: {"ok": False, "reason": "accounts_exhausted"},
     )
-    assert await dialog_mod.decide_reply("да") is None
+    assert await dialog_mod.neural_decide_reply("да") is None
 
 
 @pytest.mark.asyncio
 async def test_step_answers_and_waits(db_session, request_row, monkeypatch):
     """Ответ «ещё вопрос» — агент отвечает и продолжает ждать."""
+    # Переписку ведёт нейросетевой агент: тест — про его поведение.
+    monkeypatch.setenv("AD_NETWORK_ENGINE", "neural")
     request = request_row()
     request.ad_network_state = dialog_mod.STATE_DIALOGUE
     db_session.add(request)
@@ -177,6 +185,7 @@ async def test_step_answers_and_waits(db_session, request_row, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_concludes_pays(db_session, request_row, monkeypatch):
+    monkeypatch.setenv("AD_NETWORK_ENGINE", "neural")
     request = request_row()
     request.ad_network_state = dialog_mod.STATE_DIALOGUE
     db_session.add(request)
@@ -202,6 +211,7 @@ async def test_step_concludes_pays(db_session, request_row, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_concludes_declines(db_session, request_row, monkeypatch):
+    monkeypatch.setenv("AD_NETWORK_ENGINE", "neural")
     request = request_row()
     request.ad_network_state = dialog_mod.STATE_DIALOGUE
     db_session.add(request)
@@ -227,6 +237,7 @@ async def test_step_concludes_declines(db_session, request_row, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_without_new_messages_does_nothing(db_session, request_row, monkeypatch):
+    monkeypatch.setenv("AD_NETWORK_ENGINE", "neural")
     request = request_row()
     request.ad_network_state = dialog_mod.STATE_DIALOGUE
     db_session.add(request)

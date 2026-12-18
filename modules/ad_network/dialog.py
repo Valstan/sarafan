@@ -372,13 +372,13 @@ async def sync_incoming(
     return fresh
 
 
-async def decide_reply(
+async def neural_decide_reply(
     text: str,
     *,
     rules: Optional[str] = None,
     client_id: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Спросить агента: что ответить автору и каков вывод.
+    """Спросить агента-нейросеть: что ответить автору и каков вывод.
 
     Возвращает ``{"decision": "pays|declines|continue", "reply": str}`` либо
     ``None`` — движок не ответил (тогда агент молчит и ждёт).
@@ -441,6 +441,44 @@ def _sent_ok(result: Any) -> bool:
     return bool(result.get("success") or result.get("ok"))
 
 
+async def decide_reply(
+    text: str,
+    *,
+    rules: Optional[str] = None,
+    client_id: Optional[int] = None,
+    community_name: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Что ответить автору и каков вывод: алгоритм или нейросеть.
+
+    Кто отвечает — решает ``AD_NETWORK_ENGINE`` (:mod:`modules.ad_network.engine`):
+    ``algo`` (по умолчанию) — алгоритм по сигналам из файла, ``neural`` —
+    нейросеть по файлу правил, ``auto`` — сначала нейросеть, при отказе — алгоритм.
+
+    Контракт один: ``{"decision": "pays|declines|continue", "reply": str}`` либо
+    ``None`` («движок не ответил — молчим и ждём»).
+    """
+    from modules.ad_network import engine as engine_mod
+
+    current = engine_mod.engine()
+    if current == engine_mod.ENGINE_ALGO:
+        from modules.ad_network import algo_dialog
+
+        return await algo_dialog.decide_reply(
+            text, client_id=client_id, community_name=community_name
+        )
+
+    if current == engine_mod.ENGINE_NEURAL:
+        return await neural_decide_reply(text, rules=rules, client_id=client_id)
+
+    verdict = await neural_decide_reply(text, rules=rules, client_id=client_id)
+    if verdict is not None:
+        return verdict
+    from modules.ad_network import algo_dialog
+
+    logger.warning("ad network dialog: движок не ответил — решает алгоритм")
+    return await algo_dialog.decide_reply(text, client_id=client_id, community_name=community_name)
+
+
 async def step(
     session,
     request: AdRequest,
@@ -473,6 +511,7 @@ async def step(
         str(last.get("text") or ""),
         rules=rules,
         client_id=client_id if client_id is not None else request.client_id,
+        community_name=getattr(request, "community_name", None),
     )
     if verdict is None:
         return {

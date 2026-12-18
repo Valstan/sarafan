@@ -86,6 +86,7 @@
 
 ## ⏳ В процессе
 
+- **P297** [⏳ Разбор предложений сети алгоритмом: код готов, не выкачен на боевую машину](pending/P297-razbor-predlozheniy-seti-algoritmom-ne-vykachen.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P230** [🟡 MAX-канал рекламных заявок: карточка с фото и кнопкой ответа + нейросетевой судья](pending/P230-max-kanal-reklamnyh-zayavok.md) · `⏱ 2026-11-20 · snooze 0 · fresh`
 - **P225** [⏳ Пилот единого профиля жителя (#386): слой условий услуг + ассистент](pending/P225-pilot-386-usloviya-uslug-i-assistent.md) · `⏱ 2026-11-11 · snooze 0 · fresh`
@@ -138,6 +139,7 @@
 
 ## 🟡 Техдолги
 
+- **P298** [🟡 Веса сигналов разбора настроены на типовых текстах, а не на живой очереди](pending/P298-vesa-signalov-razbora-nastroit-na-tipovyh-tekstah.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
 - **P293** [🟡 Марий Эл исчерпан по канону: оставшиеся 5 районов отсеяны, порция №3 невозможна](pending/P293-mari-el-ischerzan-po-kanonu.md) · `⏱ 2026-12-07 · snooze 0 · fresh`
 - **P294** [🟡 Redis и туннель не поднимаются после перезагрузки — задача «Running», а цепочки процессов нет](pending/P294-redis-i-tunnel-ne-podnimayutsya-posle-perezagruzki.md) · `⏱ 2026-12-08 · snooze 0 · fresh`
 - **P292** [🟡 Сетевая перепроверка доноров: 88 «чужаков», четверть — ложные срабатывания по названию](pending/P292-setevaya-pereproverka-donorov-chuzhih-rayonov.md) · `⏱ 2026-12-07 · snooze 0 · fresh`
