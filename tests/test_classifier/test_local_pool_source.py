@@ -351,8 +351,16 @@ def test_live_token_with_broken_session_is_self_healed(pool, monkeypatch):
 
 
 def test_network_error_does_not_rotate(pool, monkeypatch):
-    """Сетевой отказ: аккаунт не трогаем, следующего не берём."""
-    _script(monkeypatch, [(False, "network_error", "Connection error.")])
+    """Сетевой отказ: аккаунт не трогаем, следующего не берём.
+
+    С 15.12.2026 сетевой отказ ещё и **повторяется на том же аккаунте**
+    (2-3 попытки, пауза 3-5 с, свежий резолв edge между попытками): отказ
+    лечится повтором, а не ротацией. Ротации как не было, так и нет.
+    """
+    attempts = mx._network_retry_attempts()
+    calls = _script(monkeypatch, [(False, "network_error", "Connection error.")] * attempts)
+    monkeypatch.setattr(mx, "_vendor_channel_alive", lambda: (False, "канал недоступен"))
+    monkeypatch.setattr(mx.time, "sleep", lambda seconds: None)
 
     result = mx.chat(system="S", user="U")
 
@@ -360,6 +368,9 @@ def test_network_error_does_not_rotate(pool, monkeypatch):
     assert result["reason"] == "network_error"
     assert pool.released == []
     assert len(result["tried_accounts"]) == 1
+    # Повтор сделан — и на том же аккаунте.
+    assert len(calls) == attempts
+    assert len({account.name for account in calls}) == 1
 
 
 def test_account_taken_by_desktop_is_not_used(pool, monkeypatch, tmp_path):
