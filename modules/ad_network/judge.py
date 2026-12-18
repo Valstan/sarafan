@@ -1,4 +1,11 @@
-"""Нейросеть-судья разбора предложек сети (промт КАРМАНА #282).
+"""Судья разбора предложек рекламной сети (промт КАРМАНА #282).
+
+**Два судьи, один переключатель.** Разбор ведёт либо **нейросеть** по файлу
+правил (``neural_judge``), либо **алгоритм** по сигналам из файла
+(``modules/ad_network/algo_judge.py``). Какой из них работает — решает
+``AD_NETWORK_ENGINE`` (см. :mod:`modules.ad_network.engine`); по умолчанию
+``algo``, потому что движок может быть недоступен, а продажа рекламы — живая
+работа, которая не должна вставать из-за чужого сбоя.
 
 **Зачем отдельный судья, а не классификатор ленты.** Классификатор отвечает на
 другой вопрос: «постить это в сводку района или нет». Предложенный пост —
@@ -139,7 +146,7 @@ def normalize_verdict(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-async def judge(
+async def neural_judge(
     text: str,
     *,
     rules: Optional[str] = None,
@@ -204,6 +211,44 @@ async def judge(
     return verdict
 
 
+async def judge(
+    text: str,
+    *,
+    rules: Optional[str] = None,
+    timeout: float = 60.0,
+) -> Optional[Dict[str, Any]]:
+    """Судья разбора предложки: алгоритм или нейросеть.
+
+    Кто отвечает — решает ``AD_NETWORK_ENGINE`` (:mod:`modules.ad_network.engine`):
+
+    - ``algo`` (по умолчанию) — алгоритмический судья по файлу сигналов; движок
+      не зовётся вообще;
+    - ``neural`` — нейросеть по файлу правил (прежнее поведение);
+    - ``auto`` — сначала нейросеть, при отказе движка — алгоритм.
+
+    Контракт один: ``{"outcome", "reason", "confidence"}`` либо ``None``
+    («вердикта нет — предложка ждёт»).
+    """
+    from modules.ad_network import engine as engine_mod
+
+    current = engine_mod.engine()
+    if current == engine_mod.ENGINE_ALGO:
+        from modules.ad_network import algo_judge
+
+        return await algo_judge.judge(text, rules=rules)
+
+    if current == engine_mod.ENGINE_NEURAL:
+        return await neural_judge(text, rules=rules, timeout=timeout)
+
+    verdict = await neural_judge(text, rules=rules, timeout=timeout)
+    if verdict is not None:
+        return verdict
+    from modules.ad_network import algo_judge
+
+    logger.warning("ad network judge: движок не ответил — решает алгоритм")
+    return await algo_judge.judge(text, rules=rules)
+
+
 __all__ = (
     "LABEL",
     "MIN_CONFIDENCE",
@@ -216,5 +261,6 @@ __all__ = (
     "TEXT_LIMIT",
     "build_system_prompt",
     "judge",
+    "neural_judge",
     "normalize_verdict",
 )
