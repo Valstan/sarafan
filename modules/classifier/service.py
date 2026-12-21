@@ -468,6 +468,50 @@ async def set_reaction(
             operator_value=operator_value,
         )
     )
+    await _zerne_learn(
+        session,
+        classification_id=classification_id,
+        verdict_type=verdict_type,
+        outcome=outcome,
+        ai_value=ai_value,
+        operator_value=operator_value,
+    )
+
+
+async def _zerne_learn(
+    session,
+    *,
+    classification_id: int,
+    verdict_type: str,
+    outcome: str,
+    ai_value: Any,
+    operator_value: Any,
+) -> None:
+    """Передать правку оператора микросети сортировки (ЗЕРНО).
+
+    **Сеть не имеет права быть причиной отказа.** Операторская правка —
+    главное дело человека в этой петле; если сеть не смогла обучиться, это
+    её проблема, а не его. Все ошибки глотаются здесь, а не в хуке: хук
+    отвечает за сеть, здесь — за то, чтобы сеть не выглядела частью правки.
+    """
+    try:
+        from modules.classifier.zerne import hook as zerne_hook
+
+        classification = await session.get(ContentClassification, classification_id)
+        if classification is None:
+            return
+        verdict = classification.verdict or {}
+        action = verdict.get("action") if isinstance(verdict, dict) else ""
+        zerne_hook.learn_from_reaction(
+            text=classification.post_text or "",
+            verdict_type=verdict_type,
+            outcome=outcome,
+            ai_value=ai_value,
+            operator_value=operator_value,
+            action=action or "",
+        )
+    except Exception as exc:  # noqa: BLE001 — обучение сети не обязано мешать правке
+        logger.warning("ЗЕРНО: хук обучения не отработал: %s: %s", type(exc).__name__, exc)
 
 
 def _applicable_types(verdict: Dict[str, Any]) -> List[str]:
