@@ -73,9 +73,9 @@
 - **P287** [🔴 Прибор ночного среза не читал журнал публикаций — своя петля вместо общей, отказ глотался](pending/P287-pribor-nochnogo-sreza-ne-chital-zhurnal-publikaciy.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P286** [🔴 Раздел КАРМАНА `SARAFAN` не читается — нет токена раздела, задания владельца мы не видим](pending/P286-razdel-karmana-sarafan-ne-chitaetsya.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P285** [🔴 Ночная полоса Мозга держит ~5 ГБ памяти боевой машины ровно в час наших волн](pending/P285-nochnaya-pola-mozga-est-pamyat-boevoy-mashiny.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
-- **P273** [🔴 Слот вечерней волны считается по «succeeded» за 10 минут — гейт красный на ночи, где волны отработали](pending/P273-slot-volny-schitaetsya-po-uspehu-za-10-minut.md) · `⏱ 2026-12-01 · snooze 0 · fresh`
+- **P273** [✅ ~~Слот вечерней волны считается по «succeeded» за 10 минут — гейт красный на ночи, где волны отработали~~ — закрыто в PR #1442](pending/P273-slot-volny-schitaetsya-po-uspehu-za-10-minut.md) · `⏱ 2026-12-22 · snooze 0 · closed`
 - **P276** [🔴 Рестарт юнита не работает: веб остался старым (сессия 0), beat не поднимался (протухший pid-файл)](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
-- **P274** [🔴 База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
+- **P274** [✅ ~~База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется~~ — закрыто 22.12: S4U + BootTrigger](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-22 · snooze 0 · closed`
 - **P242** [🔴 Штатный ежедневный бэкап боевой базы падал и оставлял пустые файлы](pending/P242-ezhednevnyj-bekap-boevoj-bazy-sloman.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P164** [🔴 OOM вернулся: убит воркер, трижды minimax-code](pending/P164-celery-vorker-ubivaetsya-oom-primerno-raz-v.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P163** [🔴 Swap завести НЕЛЬЗЯ изнутри — это контейнер OpenVZ (проверено опытом 2026-09-14)](pending/P163-swap-zavesti-nelzya-iznutri-eto-konteyner-openvz.md) · `⏱ 2026-11-26 · snooze 0 · parked`
