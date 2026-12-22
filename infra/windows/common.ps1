@@ -215,3 +215,9 @@ function Start-StandProcess {
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     return $proc
 }
+
+# ── Роли процессов юнита ─────────────────────────────────────────────────────
+#
+# Живут в отдельном файле без побочных эффектов: их надо проверять обычным
+# тестом, в том числе на CI (Linux), где сам `common.ps1` не грузится.
+. (Join-Path $PSScriptRoot "unit_roles.ps1")
