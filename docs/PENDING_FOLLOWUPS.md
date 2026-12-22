@@ -87,7 +87,7 @@
 
 ## ⏳ В процессе
 
-- **P302** [⏳ `stop-unit.ps1` считал супервизор лишним экземпляром и снимал его — веб лежал 10 минут](pending/P302-stop-unit-schital-supervizor-lishnim-ekzemplyarom.md) · `⏱ 2026-12-22 · snooze 0 · fresh`
+- **P302** [✅ ~~`stop-unit.ps1` считал супервизор лишним экземпляром и снимал его~~ — хвосты закрыты в PR #PRNUM](pending/P302-stop-unit-schital-supervizor-lishnim-ekzemplyarom.md) · `⏱ 2026-12-22 · snooze 0 · closed`
 - **P301** [✅ ~~Веб боевого контура не перезапущен после выкачки~~ — веб на новом коде с 22.12](pending/P301-veb-boevogo-kontura-ne-perezapushchen-posle-vykatchki.md) · `⏱ 2026-12-22 · snooze 0 · closed`
 - **P297** [⏳ Разбор предложений сети алгоритмом выкачен на боевую машину — ждёт приёмки на живой базе](pending/P297-razbor-predlozheniy-seti-algoritmom-ne-vykachen.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`

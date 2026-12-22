@@ -248,10 +248,19 @@ $new        = & $mk 21 $now.AddSeconds(5) 'service'
 $a = @(Select-UnitExtraInstances -Processes @($supervisor, $service))
 $b = @(Select-UnitExtraInstances -Processes @($supervisor, $holder))
 $c = @(Select-UnitExtraInstances -Processes @($old, $new))
+$d = @(Select-UnitExtraInstances -Processes @($old, $holder))
 "supervisor=$($a.Count) session0=$($b.Count) duplicate=$($c.Count)"
 if ($c.Count -gt 0) {{ "duplicate_pid=$($c[0].ProcessId)" }}
+"holder_extra=$($d.Count)"
+if ($d.Count -gt 0) {{ "holder_extra_pid=$($d[0].ProcessId)" }}
 "role_powershell=$(Get-UnitProcessRole -ImageName 'powershell.exe')"
 "role_python=$(Get-UnitProcessRole -ImageName 'python.exe')"
+"pid_ok=$(ConvertTo-UnitPid -Text ' 12345 ')"
+"pid_bad=$(ConvertTo-UnitPid -Text 'not-a-pid')"
+"pid_zero=$(ConvertTo-UnitPid -Text '0')"
+"supervisor_powershell=$(Test-UnitSupervisorProcessName -ImageName 'powershell.exe')"
+"supervisor_pwsh=$(Test-UnitSupervisorProcessName -ImageName 'pwsh')"
+"supervisor_python=$(Test-UnitSupervisorProcessName -ImageName 'python.exe')"
 """
 
 
@@ -335,3 +344,79 @@ def test_role_markers_are_ascii_only() -> None:
         "в сравнениях роли есть не-ASCII символы: PS 5.1 прочитает .ps1 без BOM "
         f"как ANSI и проверка молча перестанет совпадать: {offenders}"
     )
+
+
+# ── P302, хвосты: pid-файл супервизора, готовность порта, «умер сам» ────────
+
+
+def test_supervisor_pid_file_is_written_and_read() -> None:
+    """Супервизор пишет pid, а stop-unit читает его — иначе сессию 0 не найти."""
+    web = START_WEB.read_text(encoding="utf-8")
+    stop = STOP_SCRIPT.read_text(encoding="utf-8")
+    assert "setka-web.supervisor.pid" in web, "start-web не пишет pid-файл супервизора (P302)"
+    assert "Set-Content" in web and "$PID" in web, "pid-файл супервизора не содержит свой PID"
+    assert "setka-web.supervisor.pid" in stop, "stop-unit не знает про pid-файл супервизора (P302)"
+    assert "Get-UnitSupervisorPidFromFile" in stop, "stop-unit не читает pid-файл супервизора"
+    assert "Test-UnitSupervisorProcessName" in stop, (
+        "pid из файла не проверяется на powershell — переиспользованный pid можно "
+        "принять за супервизора и снять чужой процесс"
+    )
+
+
+def test_pid_helpers_are_pure_and_ascii(tmp_path: Path) -> None:
+    """Чужие pid и мусор в файле не должны приниматься за супервизора."""
+    output = _run_powershell_probe(tmp_path)
+    assert "pid_ok=12345" in output, f"числовой pid-файл не разобран: {output}"
+    assert "pid_bad=0" in output, f"мусорный pid-файл не отвергнут: {output}"
+    assert "pid_zero=0" in output, f"pid=0 не отвергнут: {output}"
+    assert "supervisor_powershell=True" in output, f"powershell не признан супервизором: {output}"
+    assert "supervisor_pwsh=True" in output, f"pwsh не признан супервизором: {output}"
+    assert "supervisor_python=False" in output, f"python признан супервизором: {output}"
+
+
+def test_start_success_waits_for_port_readiness() -> None:
+    """Успех — порт занят, а не «процесс появился» (P302, отчёт за 46 с до готовности)."""
+    text = STOP_SCRIPT.read_text(encoding="utf-8")
+    assert "function Test-UnitPortListening" in text, "нет TCP-пробы порта в stop-unit"
+    assert (
+        "if (Test-UnitPortListening -Port $Port)" in text
+    ), "Start-UnitTask не ждёт готовности порта — снова отчитается раньше службы"
+    assert "порт $Port не занят за" in text, "таймаут готовности порта не рапортует ошибку"
+
+
+def test_vanished_process_is_not_reported_as_failure() -> None:
+    """Процесс умер сам между списком и Stop-Process — это не ошибка рестарта (P302)."""
+    text = STOP_SCRIPT.read_text(encoding="utf-8")
+    assert (
+        text.count("уже завершился сам — считаю снятым") >= 2
+    ), "stop-unit считает исчезнувший процесс ошибкой — снова EXITCODE=1 при успехе"
+    assert (
+        "Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue" in text
+    ), "после ошибки Stop-Process нет проверки, жив ли ещё процесс"
+
+
+def test_supervisor_does_not_spawn_second_instance_while_starting() -> None:
+    """Пока поднятый экземпляр жив, второй не поднимаем — даже если порт ещё пуст."""
+    web = START_WEB.read_text(encoding="utf-8")
+    assert "$launched = $null" in web, "супервизор не помнит поднятый им экземпляр (P302)"
+    assert (
+        "$launched -and -not $launched.HasExited" in web
+    ), "супервизор снова поднимает второй экземпляр, пока первый ещё не открыл порт"
+
+
+def test_windows_scripts_keep_utf8_bom() -> None:
+    """PS 5.1 без BOM читает .ps1 как ANSI: кириллица в строках превращается в мусор.
+
+    Редактор, снявший BOM, ломает весь скрипт на разборе (проверено 22.12.2026).
+    """
+    scripts = sorted((REPO_ROOT / "infra" / "windows").glob("*.ps1"))
+    assert scripts, "каталог infra/windows пуст — проба не имеет смысла"
+    offenders = [p.name for p in scripts if not p.read_bytes().startswith(b"\xef\xbb\xbf")]
+    assert not offenders, f"без UTF-8 BOM: {offenders} — PS 5.1 прочтёт кириллицу как ANSI"
+
+
+def test_port_holder_wins_over_older_instance(tmp_path: Path) -> None:
+    """Держатель порта остаётся, даже если второй экземпляр старше по дате."""
+    output = _run_powershell_probe(tmp_path)
+    assert "holder_extra=1" in output, f"правило не выбрало лишнего при держателе порта: {output}"
+    assert "holder_extra_pid=20" in output, f"снят держатель порта вместо старого: {output}"

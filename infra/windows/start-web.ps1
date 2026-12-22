@@ -44,7 +44,23 @@ if ($Foreground) {
         }
     }
 
-    Write-SupervisorLog "супервизор запущен, порт $Port"
+    # pid-файл супервизора: из не-повышенной сессии командная строка процесса
+    # сессии 0 не читается, и stop-unit.ps1 не может найти супервизора иначе.
+    # По этому файлу stop-unit снимает его по pid (P302).
+    $supervisorPidFile = Join-Path (Join-Path $PSScriptRoot "..\..") "logs\setka-web.supervisor.pid"
+    try {
+        Set-Content -Path $supervisorPidFile -Value "$PID" -Encoding ASCII -Force -ErrorAction Stop
+    }
+    catch {
+        Write-SupervisorLog "не удалось записать pid-файл супервизора: $($_.Exception.Message)"
+    }
+
+    Write-SupervisorLog "супервизор запущен, порт $Port (pid $PID)"
+    # `$launched` — экземпляр, которого поднял этот супервизор. Пока он жив,
+    # второй не поднимаем, даже если порт ещё не открыт: 22.12 супервизор
+    # успевал запустить второй python (16:21:13), который умирал на bind,
+    # потому что первый открывал порт только в 16:21:25 (P302).
+    $launched = $null
     while ($true) {
         # ⚠️ Решение «жив ли экземпляр» — по ПОРТУ, а не по health-пробе (P255).
         # Health-проба на тесной по памяти машине даёт ложный «мёртв»: веб
@@ -63,16 +79,19 @@ if ($Foreground) {
                 Write-SupervisorLog "порт $Port держит живой процесс, но ответ медленный — второй не поднимаю"
             }
         }
+        elseif ($launched -and -not $launched.HasExited) {
+            Write-SupervisorLog "экземпляр pid $($launched.Id) запущен, порт $Port ещё не занят — второй не поднимаю"
+        }
         else {
             Write-SupervisorLog "порт свободен — поднимаю экземпляр"
             try {
-                $new = Start-StandProcess -Name "setka-web" -LogFileName "setka-web.log" -Arguments @(
+                $launched = Start-StandProcess -Name "setka-web" -LogFileName "setka-web.log" -Arguments @(
                     "-m", "uvicorn", "main:app",
                     "--host", $BindAddress,
                     "--port", "$Port",
                     "--workers", "1"
                 )
-                Write-SupervisorLog "поднят экземпляр, pid $($new.Id)"
+                Write-SupervisorLog "поднят экземпляр, pid $($launched.Id)"
             }
             catch {
                 Write-SupervisorLog "не поднялся: $($_.Exception.GetType().Name): $($_.Exception.Message)"
