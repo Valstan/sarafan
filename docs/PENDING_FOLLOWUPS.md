@@ -164,7 +164,7 @@
 - **P262** [🟡 Полный прогон на боевой машине падает на VK-токен-роутере](pending/P262-polnyy-progon-na-boevoy-mashine-padaet-na-vk-token-router.md) · `⏱ 2026-11-28 · snooze 0 · fresh`
 - **P261** [🟡 Система мозга заведена и обкатана на живом крупном задании 29.11 (PR #1336)](pending/P261-sistema-mozga-zavedena-sovet-ne-obkatan.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P260** [🔴 Критерии ночного среза были неверны: вердикт краснел на здоровой ночи](pending/P260-kriterii-nochnogo-sreza-byli-neverny.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
-- **P259** [🟡 В работающем веб-процессе стенда устарел `CLASSIFIER_INGEST_KEY` — веб отвечает 401](pending/P259-ustarevshiy-ingest-klyuch-v-processe-veba.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
+- **P259** [✅ ~~`CLASSIFIER_INGEST_KEY` — веб отвечал 401~~ — закрыто в PR #PRNUM](pending/P259-ustarevshiy-ingest-klyuch-v-processe-veba.md) · `⏱ 2026-11-27 · snooze 0 · closed`
 - **P258** [🟡 Отчёт ночного среза не сохраняется — поля отчёта живут только в логе воркера](pending/P258-otchet-nochnogo-sreza-ne-sohranyaetsya.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P257** [🟡 Логи юнитов обнуляются на каждом старте — прошлая ошибка стирается](pending/P257-logi-yunitov-obnulyayutsya-pri-restarte.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P255** [🟡 Веб стенда: шторм экземпляров остановлен — остался только чужой шаг](pending/P255-veb-stenda-lezhit-supervizor-plodit-ekzemplyary.md) · `⏱ 2026-11-26 · snooze 0 · parked — расконсервировать на штатном рестарте юнита setka`
