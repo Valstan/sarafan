@@ -35,6 +35,27 @@ function Get-UnitProcessRole {
     return "service"
 }
 
+function ConvertTo-UnitPid {
+    param([string]$Text = "")
+    # Из текста pid-файла — целое > 0 или 0, если файл протух/испорчен.
+    # Вынесено сюда, чтобы правило читалось одинаково в start-web и stop-unit.
+    if (-not $Text) { return 0 }
+    $trimmed = $Text.Trim()
+    $value = 0
+    if ([int]::TryParse($trimmed, [ref]$value) -and $value -gt 0) { return $value }
+    return 0
+}
+
+function Test-UnitSupervisorProcessName {
+    param([string]$ImageName = "")
+    # Супервизор юнита — это powershell.exe/pwsh.exe. Чужой pid из
+    # переиспользованного номера не должен приниматься за супервизора.
+    if (-not $ImageName) { return $false }
+    $name = $ImageName.ToLower()
+    if (-not $name.EndsWith(".exe")) { $name = $name + ".exe" }
+    return ($name -eq "powershell.exe" -or $name -eq "pwsh.exe")
+}
+
 function Select-UnitExtraInstances {
     param([object[]]$Processes = @())
     # Кого можно снять как «лишний экземпляр».

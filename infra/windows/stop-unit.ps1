@@ -28,8 +28,10 @@
 #      PID меняется, а сигнатура одна на юнит.
 #   4. Проверяет, что процессов не осталось. Не осталось — иначе падает с
 #      ненулевым кодом возврата.
-#   5. С -Start поднимает задачу заново, ждёт появления процессов и проверяет,
-#      что экземпляр **один** (лишние — снимает).
+#   5. С -Start поднимает задачу заново, ждёт экземпляр (а для юнита с портом —
+#      готовность порта) и проверяет, что экземпляр **один** (лишние — снимает).
+#      Супервизор снимается и по pid-файлу: из не-повышенной сессии его
+#      командная строка не видна (P302).
 #
 #   ⚠️ **Один недоступный юнит не роняет весь план.** Раньше скрипт делал
 #   `exit 1` на первом же таком юните, и юниты после него **не перезапускались
@@ -59,7 +61,9 @@ param(
     # основной путь и ОСТАНАВЛИВАЛ боевые юниты (замечено 02.12: `-List`
     # снял задачу веба). Список — это список, а не «остановить всё».
     [switch]$List,
-    # Сколько секунд ждать появления процессов после старта.
+    # Сколько секунд ждать после старта появления экземпляра, а для юнитов
+    # с портом — ещё и готовности порта (порт занят). Раньше успех считался
+    # по появлению процесса, и служба не успевала подняться (P302).
     [int]$StartTimeoutSec = 90,
     # На сколько секунд удержать юниты от стороны сторожа.
     #
@@ -127,6 +131,14 @@ $UnitStaleFiles = @{
     "setka-celery-beat" = @("logs\celery-beat.pid")
 }
 
+# pid-файл фонового супервизора (его пишет start-web.ps1 в режиме -Foreground).
+# Нужен потому, что из не-повышенной сессии командная строка процессов сессии 0
+# не читается и Get-UnitProcess их не находит: без pid-файла старый супервизор
+# переживает рестарт и супервизоры копятся (P302).
+$UnitSupervisorPidFiles = @{
+    "setka" = "logs\setka-web.supervisor.pid"
+}
+
 # ── Удержание для сторожа ───────────────────────────────────────────────────
 
 function Set-UnitHold {
@@ -163,8 +175,18 @@ function Clear-UnitHold {
 
 # ── Процессы юнита ──────────────────────────────────────────────────────────
 
+function Get-UnitSupervisorPidFromFile {
+    param([string]$RelPath)
+    if (-not $RelPath) { return 0 }
+    $file = Join-Path $repoRoot $RelPath
+    if (-not (Test-Path $file)) { return 0 }
+    $raw = ""
+    try { $raw = (Get-Content -Path $file -Raw -ErrorAction Stop) } catch { return 0 }
+    return (ConvertTo-UnitPid -Text $raw)
+}
+
 function Get-UnitProcess {
-    param([string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
+    param([string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0, [string]$SupervisorPidFile = "")
     # python.exe — юниты приложения; ssh.exe — обратный туннель;
     # redis-server/RedisService — Redis; powershell.exe — СУПЕРВИЗОРЫ юнитов;
     # cmd.exe и wscript.exe — обёртки цепочки запуска.
@@ -203,7 +225,14 @@ function Get-UnitProcess {
         $holders = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
             Select-Object -ExpandProperty OwningProcess -Unique)
         foreach ($holder in $holders) {
-            if (-not ($procs | Where-Object { $_.ProcessId -eq $holder })) {
+            $existing = @($procs | Where-Object { $_.ProcessId -eq $holder })
+            if ($existing.Count -gt 0) {
+                # Держатель порта может быть виден и по командной строке
+                # (повышенная сессия). Роль holder важнее: правило лишних
+                # оставляет именно его, а не «старейшего по дате» (P302).
+                foreach ($proc in $existing) { $proc.Role = "holder" }
+            }
+            else {
                 $procs += [PSCustomObject]@{
                     ProcessId    = $holder
                     CommandLine  = "(держатель порта $Port — командная строка не видна)"
@@ -213,12 +242,32 @@ function Get-UnitProcess {
             }
         }
     }
+
+    # Супервизор по pid-файлу: его командная строка может быть не видна
+    # (процесс сессии 0), но PID из файла известен. Роль wrapper — значит,
+    # он не считается экземпляром и не снимается как лишний (P302).
+    if ($SupervisorPidFile) {
+        $supPid = Get-UnitSupervisorPidFromFile -RelPath $SupervisorPidFile
+        if ($supPid -gt 0 -and -not ($procs | Where-Object { $_.ProcessId -eq $supPid })) {
+            $supProc = Get-Process -Id $supPid -ErrorAction SilentlyContinue
+            if ($supProc -and (Test-UnitSupervisorProcessName -ImageName $supProc.ProcessName)) {
+                $supStarted = $null
+                try { $supStarted = $supProc.StartTime } catch { $supStarted = $null }
+                $procs += [PSCustomObject]@{
+                    ProcessId    = $supPid
+                    CommandLine  = "(супервизор по pid-файлу — командная строка не видна)"
+                    CreationDate = $supStarted
+                    Role         = "wrapper"
+                }
+            }
+        }
+    }
     return $procs
 }
 
 function Stop-UnitProcesses {
-    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
-    $procs = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
+    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0, [string]$SupervisorPidFile = "")
+    $procs = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port -SupervisorPidFile $SupervisorPidFile)
     if ($procs.Count -eq 0) {
         Write-Host "[$Task] процессов не было — снимать нечего"
         return @()
@@ -231,10 +280,17 @@ function Stop-UnitProcesses {
             Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
         }
         catch {
-            # Юнит в сессии 0 (S4U) из не-повышенной сессии не снимается:
-            # «Access denied». Это не повод бросать весь план.
-            $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
-            Write-Host ("[{0}] ВНИМАНИЕ: pid={1} не снят ({2})" -f $Task, $proc.ProcessId, $_.Exception.Message)
+            # Процесс мог умереть сам между чтением списка и Stop-Process —
+            # это НЕ ошибка рестарта (P302: «не удаётся найти процесс» давало
+            # EXITCODE=1 при успешном рестарте). Ошибка — только если pid
+            # ещё жив, а снять его не дали (нужна повышенная сессия).
+            if (-not (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue)) {
+                Write-Host ("[{0}] pid={1} уже завершился сам — считаю снятым" -f $Task, $proc.ProcessId)
+            }
+            else {
+                $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
+                Write-Host ("[{0}] ВНИМАНИЕ: pid={1} не снят ({2})" -f $Task, $proc.ProcessId, $_.Exception.Message)
+            }
         }
     }
     if ($WhatIfOnly) {
@@ -242,7 +298,7 @@ function Stop-UnitProcesses {
         return @()
     }
     Start-Sleep -Seconds 2
-    $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
+    $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port -SupervisorPidFile $SupervisorPidFile)
     if ($left.Count -gt 0) {
         foreach ($proc in $left) {
             Write-Host ("[{0}] ВНИМАНИЕ: pid={1} выжил после Stop-Process" -f $Task, $proc.ProcessId)
@@ -250,11 +306,16 @@ function Stop-UnitProcesses {
                 Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
             }
             catch {
-                $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
+                if (-not (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue)) {
+                    Write-Host ("[{0}] pid={1} уже завершился сам — считаю снятым" -f $Task, $proc.ProcessId)
+                }
+                else {
+                    $failed += ("pid={0}: {1}" -f $proc.ProcessId, $_.Exception.Message)
+                }
             }
         }
         Start-Sleep -Seconds 2
-        $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
+        $left = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port -SupervisorPidFile $SupervisorPidFile)
     }
     if ($left.Count -gt 0) {
         Write-Host ("[{0}] НЕ СНЯТЫ: {1}" -f $Task, (($left.ProcessId) -join ", "))
@@ -267,8 +328,31 @@ function Stop-UnitProcesses {
     return $failed
 }
 
+function Test-UnitPortListening {
+    param([int]$Port, [int]$TimeoutSec = 2)
+    # Порт занят живым процессом? Та же TCP-проба, что у супервизора
+    # (common.ps1 -> Test-StandPortListening), но без подключения common.ps1:
+    # stop-unit грузится на CI и без виндового резолва корня.
+    if ($Port -le 0) { return $false }
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $async = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+            if (-not $async.AsyncWaitHandle.WaitOne($TimeoutSec * 1000, $false)) { return $false }
+            $client.EndConnect($async)
+            return $true
+        }
+        finally {
+            $client.Close()
+        }
+    }
+    catch {
+        return $false
+    }
+}
+
 function Start-UnitTask {
-    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0)
+    param([string]$Task, [string]$Pattern, [string]$LaunchPattern = "", [int]$Port = 0, [string]$SupervisorPidFile = "")
     try {
         Start-ScheduledTask -TaskName $Task -ErrorAction Stop
         Write-Host "[$Task] задача запущена, жду процессы…"
@@ -281,18 +365,33 @@ function Start-UnitTask {
     $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
     $seen = @()
     $instances = @()
+    $ready = $false
     while ((Get-Date) -lt $deadline) {
-        $seen = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
+        $seen = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port -SupervisorPidFile $SupervisorPidFile)
         # ⚠️ Ждём **экземпляр** (службу или держателя порта), а не обёртку.
         # Обёртка (супервизор) появляется первой и сама по себе ничего не
         # значит: раньше скрипт уходил с «живой» задачей, а службы не было —
         # юнит оставался в состоянии «задача Running» без процесса (P302).
         $instances = @($seen | Where-Object { $_.Role -ne "wrapper" })
-        if ($instances.Count -gt 0) { break }
+        if ($Port -gt 0) {
+            # ⚠️ Критерий успеха — порт занят, а не «процесс появился»:
+            # 22.12 скрипт отчитался «готово» на 46 с раньше, чем веб открыл
+            # порт (P302).
+            if (Test-UnitPortListening -Port $Port) { $ready = $true; break }
+        }
+        elseif ($instances.Count -gt 0) { $ready = $true; break }
         Start-Sleep -Seconds 2
     }
-    if ($instances.Count -eq 0) {
-        if ($seen.Count -gt 0) {
+    if (-not $ready) {
+        if ($Port -gt 0) {
+            Write-Host "[$Task] порт $Port не занят за $StartTimeoutSec с — служба не готова (смотри лог юнита)"
+        }
+        if ($instances.Count -gt 0) {
+            foreach ($proc in $instances) {
+                Write-Host ("[{0}] процесс есть, но служба не готова: pid={1} start={2} роль={3}" -f $Task, $proc.ProcessId, $proc.CreationDate, $proc.Role)
+            }
+        }
+        elseif ($seen.Count -gt 0) {
             Write-Host "[$Task] цепочка запуска жива, но экземпляр юнита не поднялся за $StartTimeoutSec с — смотри лог юнита"
             foreach ($proc in $seen) {
                 Write-Host ("[{0}] только обёртка pid={1}" -f $Task, $proc.ProcessId)
@@ -302,6 +401,14 @@ function Start-UnitTask {
             Write-Host "[$Task] процессы не появились за $StartTimeoutSec с — смотри лог юнита"
         }
         return $false
+    }
+    if ($Port -gt 0) {
+        Write-Host "[$Task] порт $Port занят — служба готова"
+        # Перечитываем: TCP-проба могла пройти в тот же миг, когда снимок
+        # Get-UnitProcess ещё не видел держателя порта. Без этого лишние
+        # экземпляры не проверились бы на том же шаге.
+        $seen = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port -SupervisorPidFile $SupervisorPidFile)
+        $instances = @($seen | Where-Object { $_.Role -ne "wrapper" })
     }
     foreach ($proc in $instances) {
         Write-Host ("[{0}] живой pid={1} start={2} роль={3}" -f $Task, $proc.ProcessId, $proc.CreationDate, $proc.Role)
@@ -358,6 +465,8 @@ try {
         $launchPattern = ([regex]::Escape($unit) + "\.cmd")
         $port = 0
         if ($UnitPorts.ContainsKey($unit)) { $port = $UnitPorts[$unit] }
+        $supervisorPidFile = ""
+        if ($UnitSupervisorPidFiles.ContainsKey($unit)) { $supervisorPidFile = $UnitSupervisorPidFiles[$unit] }
         Write-Host "=== $unit ==="
 
         if (Get-ScheduledTask -TaskName $unit -ErrorAction SilentlyContinue) {
@@ -379,7 +488,7 @@ try {
             Write-Host "[$unit] задачи планировщика нет — снимаю процессы напрямую"
         }
 
-        $failed = @(Stop-UnitProcesses -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port)
+        $failed = @(Stop-UnitProcesses -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port -SupervisorPidFile $supervisorPidFile)
         foreach ($f in $failed) { [void]$failures.Add("${unit}: $f") }
 
         # Оставшиеся файлы юнита: pid-файл beat'а без процесса — это «Pidfile
@@ -400,12 +509,38 @@ try {
             }
         }
 
+        # pid-файл супервизора: сняли процесс (или он уже умер) — файл протух.
+        # Живой процесс (снять не смогли) — файл оставляем: по нему следующий
+        # повышенный прогон найдёт супервизора (P302).
+        if ($supervisorPidFile -and -not $WhatIfOnly) {
+            $supFile = Join-Path $repoRoot $supervisorPidFile
+            $supPid = Get-UnitSupervisorPidFromFile -RelPath $supervisorPidFile
+            $supAlive = $false
+            if ($supPid -gt 0) {
+                $supProc = Get-Process -Id $supPid -ErrorAction SilentlyContinue
+                if ($supProc -and (Test-UnitSupervisorProcessName -ImageName $supProc.ProcessName)) { $supAlive = $true }
+            }
+            if ($supAlive) {
+                Write-Host "[$unit] pid-файл супервизора $supervisorPidFile указывает на живой pid=$supPid — оставляю"
+            }
+            elseif (Test-Path $supFile) {
+                Remove-Item -Path $supFile -Force -ErrorAction SilentlyContinue
+                if (Test-Path $supFile) {
+                    Write-Host "[$unit] НЕ УДАЛОСЬ снести $supervisorPidFile (нужна повышенная сессия)"
+                    [void]$failures.Add("${unit}: не снесён $supervisorPidFile")
+                }
+                else {
+                    Write-Host "[$unit] снесён pid-файл супервизора $supervisorPidFile"
+                }
+            }
+        }
+
         if ($Start) {
             if ($WhatIfOnly) {
                 Write-Host "[$unit] было бы: Start-ScheduledTask"
                 continue
             }
-            if (-not (Start-UnitTask -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port)) {
+            if (-not (Start-UnitTask -Task $unit -Pattern $pattern -LaunchPattern $launchPattern -Port $port -SupervisorPidFile $supervisorPidFile)) {
                 [void]$failures.Add("${unit}: не поднялся")
             }
         }
