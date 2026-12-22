@@ -120,7 +120,11 @@ PREPARE_LEAD = timedelta(hours=2)
 #: Задачи волн и сводки: их отбрасывание означает потерю публикации.
 WAVE_TASKS = frozenset({"run_all_regions_theme", "parse_and_publish_theme"})
 DIGEST_TASKS = frozenset(
-    {"publish_daily_digest", "publish_daily_digest_fanout", "publish_daily_digest_region"}
+    {
+        "publish_daily_digest",
+        "publish_daily_digest_fanout",
+        "publish_daily_digest_region",
+    }
 )
 
 #: Признаки коллизии общего event-loop (диагностика P253).
@@ -140,7 +144,11 @@ BASELINE_MAX_AGE = timedelta(hours=6)
 _TS_RE = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})")
 _REVOKED_RE = re.compile(r"Discarding revoked task:\s*(?P<task>tasks\.[A-Za-z0-9_.]+)")
 _SUCCEEDED_RE = re.compile(
-    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[[^\]]+\] succeeded(?: in (?P<dur>[0-9.]+)s)?"
+    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[(?P<task_id>[^\]]+)\]"
+    r" succeeded(?: in (?P<dur>[0-9.]+)s)?"
+)
+_RECEIVED_RE = re.compile(
+    r"Task (?P<task>tasks\.[A-Za-z0-9_.]+)\[(?P<task_id>[^\]]+)\]" r" received"
 )
 _PUBLISHED_RE = re.compile(r"daily digest: регион=\S+ опубликовано=True")
 _FANOUT_RE = re.compile(r"daily digest: веер — регионов=(\d+)")
@@ -245,6 +253,8 @@ def scan_lines(
         "revoked_samples": [],
         "succeeded_by_task": Counter(),
         "succeeded_moments": [],
+        "succeeded_events": [],
+        "received_moments": [],
         "waves_succeeded": 0,
         "digest_published": 0,
         "digest_regions_seen": 0,
@@ -290,6 +300,11 @@ def scan_lines(
             if len(out["revoked_samples"]) < 8:
                 out["revoked_samples"].append(raw.strip()[:220])
 
+        received = _RECEIVED_RE.search(raw)
+        if received and ts is not None:
+            rtask = received.group("task").rsplit(".", 1)[-1]
+            out["received_moments"].append((rtask, received.group("task_id"), ts))
+
         succeeded = _SUCCEEDED_RE.search(raw)
         if succeeded:
             task = succeeded.group("task")
@@ -297,6 +312,7 @@ def scan_lines(
             out["succeeded_by_task"][task] += 1
             if ts is not None:
                 out["succeeded_moments"].append((leaf, ts))
+                out["succeeded_events"].append((leaf, succeeded.group("task_id"), ts))
                 if out["last_success_ts"] is None or ts > out["last_success_ts"]:
                     out["last_success_ts"] = ts
             if leaf == "run_all_regions_theme":
@@ -534,23 +550,39 @@ def digest_publications_db(
 def wave_slot_status(
     succeeded_moments: Iterable[Tuple[str, datetime]],
     night_start: datetime,
+    *,
+    received_moments: Optional[Iterable[Tuple[str, str, datetime]]] = None,
+    succeeded_events: Optional[Iterable[Tuple[str, str, datetime]]] = None,
 ) -> List[Dict[str, Any]]:
     """Выполнены ли вечерние слоты волн (22:00 / 22:20 / 22:50).
 
-    Слот считается выполненным, если задача слотa отработала успешно в
-    окне ``[слот, слот + 10 мин]``. Проверка по слотам, а не «сколько всего
-    волн успело»: счёт «3 волны» зависел от того, когда именно завершилась
-    волна новостей 20:40, и потому краснел на здоровой ночи.
+    Слот выполнен, если:
+    * задача слота **успешно** отработала в окне ``[слот, слот + 10 мин]``; или
+    * задача **стартовала** в этом окне (`received`) и её же `task_id`
+      успешно завершился позже в этом прогоне — мать волны живёт дольше
+      10 минут (P273: admin стартовала 22:20, успех 22:33:41).
+
+    Старое правило «только успех в окне» оставлено для вызовов без списка
+    `received_moments`; проверка по слотам не даёт длинной волне закрыть
+    чужой слот. Без успеха старт не считается выполнением.
     """
+    succeeded = list(succeeded_moments)
+    ok_ids = {tid for _, tid, _ in (succeeded_events or []) if tid}
     statuses: List[Dict[str, Any]] = []
     for name, (hour, minute), task in EVENING_WAVE_SLOTS:
         slot = night_start.replace(hour=hour, minute=minute, second=0, microsecond=0)
         limit = slot + SLOT_WINDOW
         ok = any(
             leaf == task and slot <= moment < limit
-            for leaf, moment in succeeded_moments
+            for leaf, moment in succeeded
             if moment is not None
         )
+        if not ok and received_moments is not None and ok_ids:
+            ok = any(
+                leaf == task and tid in ok_ids and slot <= moment < limit
+                for leaf, tid, moment in received_moments
+                if moment is not None
+            )
         statuses.append(
             {
                 "name": name,
@@ -1198,7 +1230,9 @@ def build_coverage(
         "baseline": {
             "read": baseline is not None,
             "usable": baseline is not None,
-            "reason": "" if baseline is not None else "база не снята (окно 19:40–21:40 пропущено)",
+            "reason": (
+                "" if baseline is not None else "база не снята (окно 19:40–21:40 пропущено)"
+            ),
         },
         "redis": {
             "read": redis_ok,
@@ -1296,7 +1330,12 @@ def build_gates(
         else:
             state = "НЕ ВЫПОЛНЕН"
         slot_states.append(
-            {"name": name, "ok": bool(slot.get("ok")), "judged": covered, "state": state}
+            {
+                "name": name,
+                "ok": bool(slot.get("ok")),
+                "judged": covered,
+                "state": state,
+            }
         )
     slots_done = sum(1 for item in slot_states if item["judged"] and item["ok"])
     slots_failed = [item for item in slot_states if item["judged"] and not item["ok"]]
@@ -1404,7 +1443,9 @@ def build_gates(
             published >= expect_regions,
             digest_usable,
             digest_note,
-            reason="" if digest_usable else why("publications_db", "журнал публикаций недоступен"),
+            reason=(
+                "" if digest_usable else why("publications_db", "журнал публикаций недоступен")
+            ),
         ),
         unacked_gate,
         _gate(
@@ -1464,7 +1505,10 @@ def decide_verdict(report: Dict[str, Any]) -> str:
             text += " (меньше половины гейтов)"
         return text
     if pct < MIN_JUDGED_PCT:
-        return "неполный: судимо %d из %d гейтов (меньше половины гейтов)" % (judged, total)
+        return "неполный: судимо %d из %d гейтов (меньше половины гейтов)" % (
+            judged,
+            total,
+        )
     return "pass"
 
 
@@ -1678,7 +1722,10 @@ def render(report: Dict[str, Any]) -> str:
     if memory is not None:
         lines.append(
             "память свободно: %d МБ%s"
-            % (memory, " (мало!)" if memory < report["thresholds"]["min_free_mb"] else "")
+            % (
+                memory,
+                " (мало!)" if memory < report["thresholds"]["min_free_mb"] else "",
+            )
         )
     if report["logs"]["p253_samples"]:
         lines.append("--- образцы диагностики P253 ---")
@@ -1714,7 +1761,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         "--expect-regions", type=int, default=84, help="сколько сборников сводки ждём"
     )
     parser.add_argument(
-        "--min-free-mb", type=int, default=1000, help="ниже этого — предупреждение о памяти"
+        "--min-free-mb",
+        type=int,
+        default=1000,
+        help="ниже этого — предупреждение о памяти",
     )
     parser.add_argument("--no-redis", action="store_true", help="не опрашивать Redis")
     parser.add_argument("--no-snapshot", action="store_true", help="не снимать снимок логов")
@@ -1810,7 +1860,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if not found:
         report["logs"] = scan_lines([])
         report["redis"] = {}
-        report["paid"] = {"by_engine": {}, "deepseek_by_label": {}, "paid_total": 0, "failures": {}}
+        report["paid"] = {
+            "by_engine": {},
+            "deepseek_by_label": {},
+            "paid_total": 0,
+            "failures": {},
+        }
         report["engine_discovery"] = {}
         report["memory_free_mb"] = memory_free_mb()
         report["slots"] = []
@@ -1883,7 +1938,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         night_window=night_bounds(since),
     )
     report["budget"]["source"] = [path.name for path in publishing_logs]
-    report["slots"] = wave_slot_status(report["logs"]["succeeded_moments"], since)
+    report["slots"] = wave_slot_status(
+        report["logs"]["succeeded_moments"],
+        since,
+        received_moments=report["logs"].get("received_moments"),
+        succeeded_events=report["logs"].get("succeeded_events"),
+    )
 
     redis_stats: Dict[str, Any] = {}
     if not args.no_redis:

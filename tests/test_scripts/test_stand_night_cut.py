@@ -104,7 +104,8 @@ def test_revoked_wave_task_is_a_publication_loss() -> None:
 def test_scan_lines_counts_waves_and_digest_publications() -> None:
     lines = [
         _line(
-            "2026-11-27 21:40:00,000", "daily digest: веер — регионов=84, окно разведения=3000 с"
+            "2026-11-27 21:40:00,000",
+            "daily digest: веер — регионов=84, окно разведения=3000 с",
         ),
         _line(
             "2026-11-27 22:00:00,000",
@@ -148,9 +149,24 @@ def test_default_since_is_last_digest_slot() -> None:
 
 def test_paid_calls_counts_deepseek_by_label() -> None:
     rows = [
-        {"ts": "2026-11-27T00:10:00+00:00", "engine": "deepseek", "label": "headless", "ok": True},
-        {"ts": "2026-11-27T00:20:00+00:00", "engine": "deepseek", "label": "headless", "ok": True},
-        {"ts": "2026-11-27T00:30:00+00:00", "engine": "minimax", "label": "headless", "ok": True},
+        {
+            "ts": "2026-11-27T00:10:00+00:00",
+            "engine": "deepseek",
+            "label": "headless",
+            "ok": True,
+        },
+        {
+            "ts": "2026-11-27T00:20:00+00:00",
+            "engine": "deepseek",
+            "label": "headless",
+            "ok": True,
+        },
+        {
+            "ts": "2026-11-27T00:30:00+00:00",
+            "engine": "minimax",
+            "label": "headless",
+            "ok": True,
+        },
         {
             "ts": "2026-11-27T00:40:00+00:00",
             "engine": "minimax",
@@ -168,7 +184,12 @@ def test_paid_calls_counts_deepseek_by_label() -> None:
 def test_engine_calls_counts_failures_by_reason() -> None:
     rows = [
         {"engine": "minimax", "label": "discovery", "ok": True},
-        {"engine": "minimax", "label": "discovery", "ok": False, "reason": "exec_failed"},
+        {
+            "engine": "minimax",
+            "label": "discovery",
+            "ok": False,
+            "reason": "exec_failed",
+        },
         {"engine": "minimax", "label": "headless", "ok": True},
     ]
     stats = snc.engine_calls(rows, label="discovery")
@@ -381,15 +402,68 @@ def test_wave_slot_status_ignores_success_outside_window() -> None:
     assert by_name["sport 22:50"]["ok"] is True
 
 
+def test_wave_slot_status_accepts_start_in_slot_and_late_success() -> None:
+    """P273: старт в окне слота + успех позже (волна живёт дольше 10 минут)."""
+    night_start = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-27 22:20:00,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-1] received",
+        ),
+        _line(
+            "2026-11-27 22:33:41,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-1] "
+            "succeeded in 821.0s: {'theme': 'admin'}",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=night_start)
+    slots = snc.wave_slot_status(
+        stats["succeeded_moments"],
+        night_start,
+        received_moments=stats["received_moments"],
+        succeeded_events=stats["succeeded_events"],
+    )
+    by_name = {slot["name"]: slot for slot in slots}
+    assert by_name["admin 22:20"]["ok"] is True
+    assert by_name["sport 22:50"]["ok"] is False
+
+
+def test_wave_slot_status_start_without_success_is_not_done() -> None:
+    """Старт в окне без успеха — волна не выполнена."""
+    night_start = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-27 22:20:00,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-2] received",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=night_start)
+    slots = snc.wave_slot_status(
+        stats["succeeded_moments"],
+        night_start,
+        received_moments=stats["received_moments"],
+        succeeded_events=stats["succeeded_events"],
+    )
+    by_name = {slot["name"]: slot for slot in slots}
+    assert by_name["admin 22:20"]["ok"] is False
+
+
 def test_build_gates_count_slots_and_digest_from_db() -> None:
     """Гейт волн — по слотам, гейт сборников — по журналу публикаций."""
     gates = snc.build_gates(
-        {"p253_diagnostics": 0, "revoked_by_class": {"wave": 0, "digest": 0, "other": 0}},
+        {
+            "p253_diagnostics": 0,
+            "revoked_by_class": {"wave": 0, "digest": 0, "other": 0},
+        },
         {"unacked": 13, "publication": 10},
         {"paid_total": 0},
         expect_waves=3,
         expect_regions=84,
-        baseline={"night": "2026-11-27", "ts": "2026-11-27T21:30:00+03:00", "publication": 10},
+        baseline={
+            "night": "2026-11-27",
+            "ts": "2026-11-27T21:30:00+03:00",
+            "publication": 10,
+        },
         slots=[
             {"name": "копир 22:00", "ok": True},
             {"name": "admin 22:20", "ok": True},
@@ -557,7 +631,10 @@ def test_slot_budget_capacity_is_the_whole_night_not_the_elapsed_part() -> None:
     """
     since = datetime(2026, 11, 29, 21, 40, tzinfo=MSK)
     until = datetime(2026, 11, 29, 23, 53, tzinfo=MSK)
-    night = (datetime(2026, 11, 29, 21, 40, tzinfo=MSK), datetime(2026, 11, 30, 5, 0, tzinfo=MSK))
+    night = (
+        datetime(2026, 11, 29, 21, 40, tzinfo=MSK),
+        datetime(2026, 11, 30, 5, 0, tzinfo=MSK),
+    )
     lines = [
         _line(
             "2026-11-29 22:00:00,000",
@@ -762,7 +839,12 @@ def _run_night(tmp_path: Path, baseline: Path, monkeypatch) -> int:
     monkeypatch.setattr(
         snc,
         "redis_snapshot",
-        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+        lambda url: {
+            "unacked": 3,
+            "publication": 0,
+            "queues": {},
+            "unacked_by_task": {},
+        },
     )
     monkeypatch.setattr(
         snc,
@@ -822,7 +904,10 @@ def test_healthy_night_is_green(tmp_path, monkeypatch) -> None:
 def test_gate_count_did_not_shrink() -> None:
     """Гейты не снимаются: их число и состав прежние (P260 — «функция не снимается»)."""
     gates = snc.build_gates(
-        {"p253_diagnostics": 0, "revoked_by_class": {"wave": 0, "digest": 0, "other": 0}},
+        {
+            "p253_diagnostics": 0,
+            "revoked_by_class": {"wave": 0, "digest": 0, "other": 0},
+        },
         {"unacked": 0, "publication": 0},
         {"paid_total": 0},
         expect_waves=3,
@@ -874,7 +959,12 @@ def test_new_report_keeps_keys_the_old_parser_needs(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(
         snc,
         "redis_snapshot",
-        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+        lambda url: {
+            "unacked": 3,
+            "publication": 0,
+            "queues": {},
+            "unacked_by_task": {},
+        },
     )
     monkeypatch.setattr(
         snc,
@@ -915,7 +1005,12 @@ def test_mode_flag_allows_rejudging_an_old_night(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(
         snc,
         "redis_snapshot",
-        lambda url: {"unacked": 3, "publication": 0, "queues": {}, "unacked_by_task": {}},
+        lambda url: {
+            "unacked": 3,
+            "publication": 0,
+            "queues": {},
+            "unacked_by_task": {},
+        },
     )
     monkeypatch.setattr(
         snc,
@@ -997,7 +1092,12 @@ def test_incomplete_verdict_is_never_green() -> None:
     ]
     coverage = snc.coverage_summary({}, gates)
     assert coverage["judged_pct"] == 25.0
-    report = {"mode": "verdict", "gates": gates, "coverage": coverage, "night": "2026-11-30"}
+    report = {
+        "mode": "verdict",
+        "gates": gates,
+        "coverage": coverage,
+        "night": "2026-11-30",
+    }
     verdict = snc.decide_verdict(report)
     assert verdict != "pass"
     assert "неполный" in verdict
@@ -1088,7 +1188,10 @@ def test_journal_first_moment_reads_the_earliest_row(tmp_path) -> None:
 def test_unknown_gate_is_not_silently_green() -> None:
     """Гейт без данных не выглядит пройденным: у него есть явное состояние."""
     gates = snc.build_gates(
-        {"p253_diagnostics": 0, "revoked_by_class": {"wave": 0, "digest": 0, "other": 0}},
+        {
+            "p253_diagnostics": 0,
+            "revoked_by_class": {"wave": 0, "digest": 0, "other": 0},
+        },
         {"unacked": 0, "publication": 0},
         {"paid_total": 0},
         expect_waves=3,
@@ -1098,8 +1201,15 @@ def test_unknown_gate_is_not_silently_green() -> None:
         digest_regions=None,
         coverage={
             "sources": {
-                "worker_logs": {"usable": False, "reason": "журнал обнулён на рестарте"},
-                "wave_log": {"usable": False, "reason": "журнал обнулён на рестарте", "slots": {}},
+                "worker_logs": {
+                    "usable": False,
+                    "reason": "журнал обнулён на рестарте",
+                },
+                "wave_log": {
+                    "usable": False,
+                    "reason": "журнал обнулён на рестарте",
+                    "slots": {},
+                },
                 "publications_db": {"usable": False, "reason": "база недоступна"},
                 "baseline": {"usable": False, "reason": "база не снята"},
                 "redis": {"usable": False, "reason": "хвост недоступен"},
