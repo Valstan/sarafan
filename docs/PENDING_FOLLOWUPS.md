@@ -139,6 +139,7 @@
 
 ## 🟡 Техдолги
 
+- **P300** [🟡 ЗЕРНО: микросеть сортировки готова, но живёт в тени — обучение на боевой машине и режим ввода за решением владельца](pending/P300-zerne-mikroset-sortirovki-zhivet-v-teni.md) · `⏱ 2026-12-21 · snooze 0 · fresh`
 - **P298** [🟡 Веса сигналов разбора настроены на типовых текстах, а не на живой очереди](pending/P298-vesa-signalov-razbora-nastroit-na-tipovyh-tekstah.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
 - **P299** [🟡 Отказы 50110 у разделов: гипотеза подтверждена, но теперь ломает общий аккаунт — решения за владельцем](pending/P299-otkazy-50110-razbor-obedinenie-oblastey-sarafan.md) · `⏱ 2026-12-09 · snooze 0 · fresh`
 - **P293** [🟡 Марий Эл исчерпан по канону: оставшиеся 5 районов отсеяны, порция №3 невозможна](pending/P293-mari-el-ischerzan-po-kanonu.md) · `⏱ 2026-12-07 · snooze 0 · fresh`
