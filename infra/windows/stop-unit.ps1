@@ -72,6 +72,13 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# ⚠️ **Подключение обязательное.** Этот скрипт НЕ подключает `common.ps1`
+# (в отличие от стартовых скриптов юнитов), а роли процессов и правило снятия
+# лишних живут в `unit_roles.ps1`. Без этой строки функции не определены, и
+# прогон падает «команда не найдена» — уже ПОСЛЕ того, как юнит остановлен и
+# процессы сняты: юнит остаётся лежать (P302).
+. (Join-Path $PSScriptRoot "unit_roles.ps1")
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $logDir = Join-Path $repoRoot "logs"
 if (-not (Test-Path $logDir)) {
@@ -177,6 +184,16 @@ function Get-UnitProcess {
                 ($Pattern -and $_.CommandLine -match $Pattern) -or
                 ($LaunchPattern -and $_.CommandLine -match $LaunchPattern)
             )
+        } |
+        ForEach-Object {
+            # Роль важна дальше: обёртка (супервизор, цепочка запуска) — не
+            # экземпляр, и её нельзя снять как «лишний экземпляр» (P302).
+            [PSCustomObject]@{
+                ProcessId    = $_.ProcessId
+                CreationDate = $_.CreationDate
+                CommandLine  = $_.CommandLine
+                Role         = (Get-UnitProcessRole -ImageName $_.Name -CommandLine $_.CommandLine)
+            }
         })
 
     # Держатель порта — в дополнение к выборке по командной строке. Так видно
@@ -191,6 +208,7 @@ function Get-UnitProcess {
                     ProcessId    = $holder
                     CommandLine  = "(держатель порта $Port — командная строка не видна)"
                     CreationDate = $null
+                    Role         = "holder"
                 }
             }
         }
@@ -262,24 +280,43 @@ function Start-UnitTask {
     }
     $deadline = (Get-Date).AddSeconds($StartTimeoutSec)
     $seen = @()
+    $instances = @()
     while ((Get-Date) -lt $deadline) {
         $seen = @(Get-UnitProcess -Pattern $Pattern -LaunchPattern $LaunchPattern -Port $Port)
-        if ($seen.Count -gt 0) { break }
+        # ⚠️ Ждём **экземпляр** (службу или держателя порта), а не обёртку.
+        # Обёртка (супервизор) появляется первой и сама по себе ничего не
+        # значит: раньше скрипт уходил с «живой» задачей, а службы не было —
+        # юнит оставался в состоянии «задача Running» без процесса (P302).
+        $instances = @($seen | Where-Object { $_.Role -ne "wrapper" })
+        if ($instances.Count -gt 0) { break }
         Start-Sleep -Seconds 2
     }
-    if ($seen.Count -eq 0) {
-        Write-Host "[$Task] процессы не появились за $StartTimeoutSec с — смотри лог юнита"
+    if ($instances.Count -eq 0) {
+        if ($seen.Count -gt 0) {
+            Write-Host "[$Task] цепочка запуска жива, но экземпляр юнита не поднялся за $StartTimeoutSec с — смотри лог юнита"
+            foreach ($proc in $seen) {
+                Write-Host ("[{0}] только обёртка pid={1}" -f $Task, $proc.ProcessId)
+            }
+        }
+        else {
+            Write-Host "[$Task] процессы не появились за $StartTimeoutSec с — смотри лог юнита"
+        }
         return $false
     }
-    foreach ($proc in $seen) {
-        Write-Host ("[{0}] живой pid={1} start={2}" -f $Task, $proc.ProcessId, $proc.CreationDate)
+    foreach ($proc in $instances) {
+        Write-Host ("[{0}] живой pid={1} start={2} роль={3}" -f $Task, $proc.ProcessId, $proc.CreationDate, $proc.Role)
     }
     # ⚠️ **Экземпляр должен быть один.** Два — это тот самый класс отказа
     # (11 веб-инстансов за вечер), и он обязан быть виден сразу, а не через
     # сутки, когда «страшная дубликация» превратится в инцидент.
-    if ($seen.Count -gt 1) {
-        Write-Host ("[{0}] ВНИМАНИЕ: экземпляров {1} — лишние снимаю" -f $Task, $seen.Count)
-        foreach ($proc in ($seen | Sort-Object CreationDate | Select-Object -Skip 1)) {
+    #
+    # ⚠️ Снимать можно только **экземпляры**: супервизор и цепочку запуска не
+    # трогаем. 22.12 снятый супервизор оставил живой веб без менеджера, и
+    # юнит не поднимался сам (P302).
+    $extras = @(Select-UnitExtraInstances -Processes $instances)
+    if ($extras.Count -gt 0) {
+        Write-Host ("[{0}] ВНИМАНИЕ: экземпляров {1} — лишние снимаю" -f $Task, $instances.Count)
+        foreach ($proc in $extras) {
             try {
                 Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
                 Write-Host ("[{0}] снят лишний pid={1}" -f $Task, $proc.ProcessId)

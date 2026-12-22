@@ -38,13 +38,16 @@ wscript → cmd → powershell → python, и ``Stop-ScheduledTask`` снима�
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTER = REPO_ROOT / "infra" / "windows" / "register-scheduled-tasks.ps1"
 STOP_SCRIPT = REPO_ROOT / "infra" / "windows" / "stop-unit.ps1"
 COMMON = REPO_ROOT / "infra" / "windows" / "common.ps1"
+UNIT_ROLES = REPO_ROOT / "infra" / "windows" / "unit_roles.ps1"
 START_WEB = REPO_ROOT / "infra" / "windows" / "start-web.ps1"
 START_WORKER = REPO_ROOT / "infra" / "windows" / "start-worker.ps1"
 START_WAVE_WORKER = REPO_ROOT / "infra" / "windows" / "start-wave-worker.ps1"
@@ -214,3 +217,121 @@ def test_main_worker_has_more_than_one_slot() -> None:
     assert (
         '"--concurrency=$Concurrency"' in text
     ), "параметр concurrency не проброшен в командную строку воркера"
+
+
+# ── P302: супервизор нельзя снимать как «лишний экземпляр» ──────────────────
+#
+# Инцидент 22.12: `stop-unit.ps1` после старта веба считал экземплярами **все**
+# процессы юнита и снимал «лишние» по дате создания. Держатель порта 8000 —
+# процесс сессии 0, командная строка не читается, дата пустая ⇒ пустая дата
+# вставала первой, «старейшим» оказывался держатель порта, а **супервизор**
+# снимался как лишний. Юнит оставался без менеджера: задача в состоянии
+# `Ready`, порт не слушается, health не отвечает. Контур лежал ~10 минут.
+
+#: Прогон правила снятия лишних. Только ASCII: PS 5.1 читает .ps1 без BOM как
+#: ANSI, и кириллица в проверке молча перестаёт совпадать.
+#:
+#: Подключается **unit_roles.ps1**, а не common.ps1: у common.ps1 есть
+#: привязка к корню репозитория (виндовий путь), и на Linux он не грузится —
+#: правило проверялось бы только на Windows-машине владельца.
+_PS_PROBE = """
+$ErrorActionPreference = 'Stop'
+. '{roles}'
+$now = Get-Date
+$mk = {{ param($id, $date, $role)
+    [PSCustomObject]@{{ ProcessId = $id; CreationDate = $date; Role = $role }} }}
+$supervisor = & $mk 10 $now 'wrapper'
+$service    = & $mk 11 $now.AddSeconds(1) 'service'
+$holder     = & $mk 12 $null 'holder'
+$old        = & $mk 20 $now 'service'
+$new        = & $mk 21 $now.AddSeconds(5) 'service'
+$a = @(Select-UnitExtraInstances -Processes @($supervisor, $service))
+$b = @(Select-UnitExtraInstances -Processes @($supervisor, $holder))
+$c = @(Select-UnitExtraInstances -Processes @($old, $new))
+"supervisor=$($a.Count) session0=$($b.Count) duplicate=$($c.Count)"
+if ($c.Count -gt 0) {{ "duplicate_pid=$($c[0].ProcessId)" }}
+"role_powershell=$(Get-UnitProcessRole -ImageName 'powershell.exe')"
+"role_python=$(Get-UnitProcessRole -ImageName 'python.exe')"
+"""
+
+
+def _powershell_exe() -> Optional[str]:
+    for name in ("pwsh", "powershell"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def _run_powershell_probe(tmp_path: Path) -> str:
+    exe = _powershell_exe()
+    assert exe is not None, "PowerShell не найден — правило снятия лишних не проверено"
+    probe = tmp_path / "probe_units.ps1"
+    probe.write_text(_PS_PROBE.format(roles=str(UNIT_ROLES)), encoding="utf-8")
+    result = subprocess.run(
+        [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, f"проба PowerShell упала: {result.stdout}\n{result.stderr}"
+    return result.stdout
+
+
+def test_supervisor_is_never_treated_as_a_duplicate_instance(tmp_path: Path) -> None:
+    """Супервизор — не экземпляр: снять его = оставить юнит без менеджера (P302)."""
+    output = _run_powershell_probe(tmp_path)
+    assert "supervisor=0" in output, f"супервизор попал в лишние: {output}"
+    assert "session0=0" in output, f"супервизор снят вместе с сессионным юнитом: {output}"
+    assert "role_powershell=wrapper" in output, f"роль обёртки не определена: {output}"
+    assert "role_python=service" in output, f"роль службы не определена: {output}"
+
+
+def test_a_real_duplicate_is_still_removed(tmp_path: Path) -> None:
+    """Защита от шторма экземпляров (P255) не должна размыться вместе с фиксом."""
+    output = _run_powershell_probe(tmp_path)
+    assert "duplicate=1" in output, f"дубль экземпляра не найден: {output}"
+    assert "duplicate_pid=21" in output, f"снят не тот экземпляр (нужен более новый): {output}"
+
+
+def test_stop_script_uses_the_shared_rule_instead_of_its_own() -> None:
+    """Правило снятия лишних живёт в одном месте — в общем модуле."""
+    text = STOP_SCRIPT.read_text(encoding="utf-8")
+    assert "Select-UnitExtraInstances" in text, (
+        "stop-unit.ps1 не пользуется общим правилом снятия лишних — "
+        "правило разъедется между двумя местами"
+    )
+    assert (
+        "Sort-Object CreationDate | Select-Object -Skip 1" not in text
+    ), "stop-unit.ps1 вернулся к «снять всё, кроме старейшего» — супервизор снесут снова (P302)"
+    assert "Get-UnitProcessRole" in text, "процессы юнита не размечены по ролям (P302)"
+    assert "unit_roles.ps1" in COMMON.read_text(
+        encoding="utf-8"
+    ), "common.ps1 не подключает unit_roles.ps1 — правило не попадёт в скрипты"
+    assert "unit_roles.ps1" in text, (
+        "stop-unit.ps1 не подключает unit_roles.ps1 — функции ролей и правила "
+        "снятия лишних не определены, и прогон упадёт уже после остановки "
+        "юнита (P302)"
+    )
+
+
+def test_role_markers_are_ascii_only() -> None:
+    """PS 5.1 читает .ps1 без BOM как ANSI — кириллица в сравнениях не совпадёт.
+
+    Проверяются только строковые литералы: комментарий на кириллице при
+    неверном прочтении остаётся комментарием и логику не трогает.
+    """
+    common = UNIT_ROLES.read_text(encoding="utf-8")
+    body = common[common.index("function Get-UnitProcessRole") :]
+    body = body[: body.index("function Select-UnitExtraInstances")]
+    offenders = []
+    for line in body.splitlines():
+        if '"' not in line and "'" not in line:
+            continue
+        code = line.split("#", 1)[0]
+        if any(ord(ch) > 127 for ch in code):
+            offenders.append(line.strip())
+    assert not offenders, (
+        "в сравнениях роли есть не-ASCII символы: PS 5.1 прочитает .ps1 без BOM "
+        f"как ANSI и проверка молча перестанет совпадать: {offenders}"
+    )
