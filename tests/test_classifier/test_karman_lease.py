@@ -312,9 +312,7 @@ def test_chat_works_on_account_from_karman(monkeypatch, tmp_path):
     )
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -337,8 +335,11 @@ def test_chat_works_on_account_from_karman(monkeypatch, tmp_path):
     monkeypatch.setenv(mx.ENV_REPORT_ACTIVATION, "1")
     assert mx.chat(system="S", user="U", posts=1)["ok"] is True
     assert reported and reported[0][0] == 67
-    assert reported[0][1]["points"] == 400
-    assert reported[0][1]["activation_index"] == 5
+    # Очки и клетку мы **не отправляем**: это факт панели MiniMax, которого у нас
+    # больше нет (забор клетки из клиентского кода запрещён) ⇒ Карман посчитает
+    # их сам (source: computed).
+    assert reported[0][1]["points"] is None
+    assert reported[0][1]["activation_index"] is None
 
 
 def test_chat_reports_account_not_authorized(monkeypatch, tmp_path):
@@ -407,9 +408,7 @@ def test_chat_takes_next_account_after_conflict(monkeypatch, tmp_path):
     # Пула нет: движок сразу идёт за аккаунтом к Карману.
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -446,9 +445,7 @@ def test_chat_reuses_current_account_without_asking_karman(monkeypatch, tmp_path
     _account(tmp_path, "work", email="cur@example.com", karman_id=42)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -474,9 +471,7 @@ def test_chat_skips_account_without_profile_and_takes_next(monkeypatch, tmp_path
     _account(tmp_path, "acc5", email="good@example.com", karman_id=42)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     # Текущий аккаунт не справился — дальше идём к Карману.
     _fail_once_with_quota(monkeypatch)
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
@@ -511,9 +506,7 @@ def test_chat_sends_emails_filter_only_when_enabled(monkeypatch, tmp_path):
     _account(tmp_path, "acc5", email="good@example.com", karman_id=42)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     _fail_once_with_quota(monkeypatch)
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -693,9 +686,7 @@ def test_chat_works_on_token_from_karman(monkeypatch, tmp_path):
     _lease_env(monkeypatch)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -739,9 +730,7 @@ def test_one_account_per_batch_and_next_only_after_failure(monkeypatch, tmp_path
     _lease_env(monkeypatch)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
 
@@ -795,9 +784,7 @@ def test_exhausted_account_is_not_tried_again_today(monkeypatch, tmp_path):
     _account(tmp_path, "work", email="cur@example.com", karman_id=42)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
 
@@ -845,9 +832,7 @@ def test_activation_is_reported_once_per_day(monkeypatch, tmp_path):
     )
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -888,9 +873,7 @@ def test_activation_not_reported_for_account_leased_yesterday(monkeypatch, tmp_p
     )
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -923,9 +906,7 @@ def test_failed_activation_report_is_not_retried_every_batch(monkeypatch, tmp_pa
     )
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 
@@ -988,9 +969,7 @@ def test_chat_rotates_to_next_account_when_login_expired(monkeypatch, tmp_path):
     _lease_env(monkeypatch)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
 
@@ -1038,9 +1017,7 @@ def test_pool_is_not_burned_when_fresh_accounts_have_no_points(monkeypatch, tmp_
     _account(tmp_path, "work", email="cur@example.com", karman_id=67)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
     # Порог мёртвых — 1: чтобы проверить саму границу «после N пустых → Дипсик».
@@ -1109,9 +1086,7 @@ def test_dead_account_is_not_requested_again(monkeypatch, tmp_path):
     _account(tmp_path, "work", email="cur@example.com", karman_id=67)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
     monkeypatch.setattr(mx, "_dead_streak_limit", lambda: 99)
@@ -1158,9 +1133,7 @@ def test_dry_failure_of_held_account_stops_the_pool(monkeypatch, tmp_path):
     _account(tmp_path, "work", email="cur@example.com", karman_id=67)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
     monkeypatch.setattr(mx, "_dead_streak_limit", lambda: 1)
@@ -1231,9 +1204,7 @@ def test_account_ran_out_of_points_is_not_a_dry_failure(monkeypatch, tmp_path):
     _account(tmp_path, "work", email="cur@example.com", karman_id=67)
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
     monkeypatch.setattr(km, "report_activation", lambda *a, **k: {})
     monkeypatch.setattr(mx, "_dead_streak_limit", lambda: 1)
@@ -1359,9 +1330,7 @@ def test_chat_without_lease_uses_local_pool(monkeypatch, tmp_path):
     _account(tmp_path, "acc5")
     monkeypatch.setenv(mx.ENV_ACCOUNTS_DIR, str(tmp_path))
     monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx, "claim_points", lambda acc: {"claim_result": 1, "day_no": 5, "points": 400}
-    )
+    monkeypatch.setattr(mx, "_ensure_points", lambda acc: {"state": "ready", "why": "очки есть"})
     monkeypatch.setattr(mx, "run_classification", _ok_call())
     monkeypatch.setattr(mx, "record_usage", lambda *a, **k: None)
 

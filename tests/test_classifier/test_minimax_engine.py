@@ -204,40 +204,61 @@ def test_discover_accounts_skips_profiles_without_auth(tmp_path):
 # --- чек-ин ----------------------------------------------------------------
 
 
-def test_ensure_points_accepts_already_claimed(monkeypatch, tmp_path):
+# --- проверка аккаунта в своей сети -----------------------------------------
+#
+# Схема выдачи новая (решение владельца 15.12.2026): предварительной проверки
+# нет, клетку никто не забирает заранее. Потребитель **сам** проверяет аккаунт
+# по панельному остатку (`credit/details?page_size=100`) — в своей сети — и,
+# если аккаунт не рабочий, просит следующий.
+
+
+def _balance(state: str, remaining=None):
+    """Подмена замера остатка у вендора."""
+
+    def _bal(access, timeout=None):
+        return {
+            "state": state,
+            "remaining": remaining,
+            "complete": True,
+            "why": "%s (%s)" % (state, remaining),
+        }
+
+    return _bal
+
+
+def test_account_verdict_ready_when_balance_is_positive(monkeypatch, tmp_path):
     account = _account(tmp_path, "acc1")
-    monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_DONE_TODAY)
-    assert mx._ensure_points(account) is True
+    monkeypatch.setattr(mx.minimax_vendor_http, "balance", _balance("alive", 1200.5))
+    verdict = mx._account_verdict(account)
+    assert verdict["state"] == "ready"
+    assert verdict["remaining"] == 1200.5
+    assert mx._ensure_points(account)["state"] == "ready"
     assert account.claimed_today is True
 
 
-def test_ensure_points_claims_when_cell_is_claimable(monkeypatch, tmp_path):
+def test_account_verdict_refuses_empty_account(monkeypatch, tmp_path):
+    """Очков нет (402/1008) — аккаунт в работу не берём, идём за следующим."""
     account = _account(tmp_path, "acc1")
-    monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: PANEL_CLAIMABLE_TODAY)
-    monkeypatch.setattr(
-        mx,
-        "claim_points",
-        lambda acc: {"claim_result": 1, "day_no": 6, "points": 400},
-    )
-    assert mx._ensure_points(account) is True
+    monkeypatch.setattr(mx.minimax_vendor_http, "balance", _balance("empty"))
+    assert mx._account_verdict(account)["state"] == "empty"
+    assert mx._ensure_points(account)["state"] == "empty"
 
 
-def test_ensure_points_refuses_unavailable_cell(monkeypatch, tmp_path):
-    """Клетка не началась (status=1) — очков сегодня нет, аккаунт не берём."""
+def test_account_verdict_marks_dead_pair(monkeypatch, tmp_path):
+    """Пара не принимается (401) — вход можно продлить, аккаунт не выбрасываем."""
     account = _account(tmp_path, "acc1")
-    panel = _panel(
-        [
-            (1, 3, 400, False),
-            (2, 3, 400, False),
-            (3, 3, 400, False),
-            (4, 3, 1000, False),
-            (5, 3, 400, False),
-            (6, 1, 400, True),
-            (7, 1, 1000, False),
-        ]
-    )
-    monkeypatch.setattr(mx, "signin_panel", lambda acc, **kw: panel)
-    assert mx._ensure_points(account) is False
+    monkeypatch.setattr(mx.minimax_vendor_http, "balance", _balance("dead"))
+    assert mx._account_verdict(account)["state"] == "dead"
+    assert mx._ensure_points(account)["state"] == "dead"
+
+
+def test_account_verdict_treats_network_as_not_a_verdict(monkeypatch, tmp_path):
+    """Ответа нет — это сеть, а НЕ «очки кончились»: аккаунт не выбрасываем."""
+    account = _account(tmp_path, "acc1")
+    monkeypatch.setattr(mx.minimax_vendor_http, "balance", _balance("network"))
+    verdict = mx._account_verdict(account)
+    assert verdict["state"] == "network"
+    assert verdict["state"] != "empty"
 
 
 # --- разбор ответа CLI -----------------------------------------------------

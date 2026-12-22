@@ -153,6 +153,13 @@ def pool(monkeypatch, tmp_path):
     monkeypatch.setenv("MINIMAX_WORK_AREA", "work")
     monkeypatch.setenv("MINIMAX_SOURCE_STATUS_LOG", str(tmp_path / "status.json"))
     monkeypatch.setattr(mx, "write_access_token", lambda *args, **kwargs: True)
+    # Проверка аккаунта — без сети: аккаунт годен (потребительская проверка по
+    # панельному остатку вместо забора суточной клетки).
+    monkeypatch.setattr(
+        mx,
+        "_ensure_points",
+        lambda account: {"state": "ready", "why": "очки есть", "remaining": 100.0},
+    )
     # Проба внешнего источника — без сети: по умолчанию считаем, что Карман
     # недоступен (живой факт 14.12: VPS не отвечает).
     monkeypatch.setattr(
@@ -432,7 +439,10 @@ def test_karman_unavailable_is_recorded_and_work_continues(pool, monkeypatch, tm
     assert result["ok"] is True
     status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert status["karman"]["state"] == "karman_unavailable"
-    assert status["source"] == "local_pool"
+    # Источник в статусе — **по конфигурации**: Карман с резервом. Что Карман
+    # сейчас недоступен — видно отдельной строкой ``karman``; работа при этом
+    # продолжилась на резервном локальном пуле.
+    assert status["source"] == "karman_then_local"
 
 
 def test_karman_status_is_cached(pool, monkeypatch):

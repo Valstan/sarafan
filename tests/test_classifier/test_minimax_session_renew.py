@@ -257,6 +257,12 @@ def test_unreadable_panel_renews_same_account(monkeypatch, tmp_path):
             return None
         return _panel_with_points()
 
+    def _verdict(acc):
+        # До продления пара не принимается (401); после — принимается.
+        if state["renew"] == 0:
+            return {"state": "dead", "why": "credit/details: HTTP 401", "remaining": None}
+        return {"state": "ready", "why": "credit/details 200", "remaining": 100.0}
+
     def _renew(account_id, **kwargs):
         state["renew"] += 1
         return {
@@ -269,7 +275,7 @@ def test_unreadable_panel_renews_same_account(monkeypatch, tmp_path):
         state["lease"] += 1
         raise AssertionError("новый аккаунт брать нельзя — вход того же можно продлить")
 
-    monkeypatch.setattr(mx, "signin_panel", _panel)
+    monkeypatch.setattr(mx, "_account_verdict", _verdict)
     monkeypatch.setattr(mx.karman_minimax, "renew_account", _renew)
     monkeypatch.setattr(mx.karman_minimax, "take_account", _take)
     monkeypatch.setattr(mx, "_work_area_account", lambda accounts: account)
@@ -297,15 +303,15 @@ def test_unreadable_panel_without_renew_takes_next_account(monkeypatch, tmp_path
     account = _account(tmp_path)
     state = {"lease": 0}
 
-    def _panel(acc, **kw):
-        acc.panel = None
-        return None
+    def _verdict(acc):
+        # Пара не принимается и после продления не починится.
+        return {"state": "dead", "why": "credit/details: HTTP 401", "remaining": None}
 
     def _take(**kwargs):
         state["lease"] += 1
         raise RuntimeError("Карман не ответил")
 
-    monkeypatch.setattr(mx, "signin_panel", _panel)
+    monkeypatch.setattr(mx, "_account_verdict", _verdict)
     monkeypatch.setattr(
         mx.karman_minimax,
         "renew_account",
