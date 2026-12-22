@@ -74,7 +74,7 @@
 - **P286** [🔴 Раздел КАРМАНА `SARAFAN` не читается — нет токена раздела, задания владельца мы не видим](pending/P286-razdel-karmana-sarafan-ne-chitaetsya.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P285** [🔴 Ночная полоса Мозга держит ~5 ГБ памяти боевой машины ровно в час наших волн](pending/P285-nochnaya-pola-mozga-est-pamyat-boevoy-mashiny.md) · `⏱ 2026-12-03 · snooze 0 · fresh`
 - **P273** [✅ ~~Слот вечерней волны считается по «succeeded» за 10 минут — гейт красный на ночи, где волны отработали~~ — закрыто в PR #1442](pending/P273-slot-volny-schitaetsya-po-uspehu-za-10-minut.md) · `⏱ 2026-12-22 · snooze 0 · closed`
-- **P276** [🔴 Рестарт юнита не работает: веб остался старым (сессия 0), beat не поднимался (протухший pid-файл)](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · fresh`
+- **P276** [✅ ~~Рестарт юнита не работает: веб остался старым (сессия 0), beat не поднимался~~ — закрыто в PR #PRNUM](pending/P276-restart-yunita-v-sessii-0-ne-rabotaet-web-ostalya-starym.md) · `⏱ 2026-12-02 · snooze 0 · closed`
 - **P274** [✅ ~~База умирает вместе с сессией агента — поднята под планировщиком, но без входа в систему не поднимется~~ — закрыто 22.12: S4U + BootTrigger](pending/P274-boevoy-postgresql-ne-perezhivaet-perezagruzku-mashiny.md) · `⏱ 2026-12-22 · snooze 0 · closed`
 - **P242** [🔴 Штатный ежедневный бэкап боевой базы падал и оставлял пустые файлы](pending/P242-ezhednevnyj-bekap-boevoj-bazy-sloman.md) · `⏱ 2026-11-26 · snooze 0 · parked`
 - **P164** [🔴 OOM вернулся: убит воркер, трижды minimax-code](pending/P164-celery-vorker-ubivaetsya-oom-primerno-raz-v.md) · `⏱ 2026-11-26 · snooze 0 · parked`
@@ -164,7 +164,7 @@
 - **P262** [🟡 Полный прогон на боевой машине падает на VK-токен-роутере](pending/P262-polnyy-progon-na-boevoy-mashine-padaet-na-vk-token-router.md) · `⏱ 2026-11-28 · snooze 0 · fresh`
 - **P261** [🟡 Система мозга заведена и обкатана на живом крупном задании 29.11 (PR #1336)](pending/P261-sistema-mozga-zavedena-sovet-ne-obkatan.md) · `⏱ 2026-11-29 · snooze 0 · fresh`
 - **P260** [🔴 Критерии ночного среза были неверны: вердикт краснел на здоровой ночи](pending/P260-kriterii-nochnogo-sreza-byli-neverny.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
-- **P259** [🟡 В работающем веб-процессе стенда устарел `CLASSIFIER_INGEST_KEY` — веб отвечает 401](pending/P259-ustarevshiy-ingest-klyuch-v-processe-veba.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
+- **P259** [✅ ~~`CLASSIFIER_INGEST_KEY` — веб отвечал 401~~ — закрыто в PR #PRNUM](pending/P259-ustarevshiy-ingest-klyuch-v-processe-veba.md) · `⏱ 2026-11-27 · snooze 0 · closed`
 - **P258** [🟡 Отчёт ночного среза не сохраняется — поля отчёта живут только в логе воркера](pending/P258-otchet-nochnogo-sreza-ne-sohranyaetsya.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P257** [🟡 Логи юнитов обнуляются на каждом старте — прошлая ошибка стирается](pending/P257-logi-yunitov-obnulyayutsya-pri-restarte.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P255** [🟡 Веб стенда: шторм экземпляров остановлен — остался только чужой шаг](pending/P255-veb-stenda-lezhit-supervizor-plodit-ekzemplyary.md) · `⏱ 2026-11-26 · snooze 0 · parked — расконсервировать на штатном рестарте юнита setka`
