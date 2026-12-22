@@ -381,6 +381,51 @@ def test_wave_slot_status_ignores_success_outside_window() -> None:
     assert by_name["sport 22:50"]["ok"] is True
 
 
+def test_wave_slot_status_accepts_start_in_slot_and_late_success() -> None:
+    """P273: старт в окне слота + успех позже (волна живёт дольше 10 минут)."""
+    night_start = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-27 22:20:00,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-1] received",
+        ),
+        _line(
+            "2026-11-27 22:33:41,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-1] succeeded in 821.0s: {'theme': 'admin'}",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=night_start)
+    slots = snc.wave_slot_status(
+        stats["succeeded_moments"],
+        night_start,
+        received_moments=stats["received_moments"],
+        succeeded_events=stats["succeeded_events"],
+    )
+    by_name = {slot["name"]: slot for slot in slots}
+    assert by_name["admin 22:20"]["ok"] is True
+    assert by_name["sport 22:50"]["ok"] is False
+
+
+def test_wave_slot_status_start_without_success_is_not_done() -> None:
+    """Старт в окне без успеха — волна не выполнена."""
+    night_start = datetime(2026, 11, 27, 21, 40, tzinfo=MSK)
+    lines = [
+        _line(
+            "2026-11-27 22:20:00,000",
+            "Task tasks.parsing_scheduler_tasks.run_all_regions_theme[admin-2] received",
+        ),
+    ]
+    stats = snc.scan_lines(lines, since=night_start)
+    slots = snc.wave_slot_status(
+        stats["succeeded_moments"],
+        night_start,
+        received_moments=stats["received_moments"],
+        succeeded_events=stats["succeeded_events"],
+    )
+    by_name = {slot["name"]: slot for slot in slots}
+    assert by_name["admin 22:20"]["ok"] is False
+
+
 def test_build_gates_count_slots_and_digest_from_db() -> None:
     """Гейт волн — по слотам, гейт сборников — по журналу публикаций."""
     gates = snc.build_gates(
