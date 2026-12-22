@@ -113,6 +113,6 @@
 - Полный `pytest tests/ -q` — собрано 5922: **5884 passed, 1 failed, 37 skipped**.
   Единственное падение — `tests/test_classifier/test_local_engine.py::test_daemon_local_mode_runs_command_without_ssh`:
   на машине нет WSL (известный окруженческий сбой, не связан с правкой; так же на main).
-- PR: #PRNUM · CI `test (3.12)` — см. гейт PR.
+- PR: #1440 · CI `test (3.12)` — см. гейт PR.
 - Что ушло в опыт проекта: P302 (хвосты), `docs/PENDING_FOLLOWUPS.md`, этот разбор
 - Решение, которое осталось за человеком: выкатка и живой рестарт веба (гейт #025)
