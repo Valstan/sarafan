@@ -34,12 +34,21 @@ def _account(tmp_path, name, email="54@id45d.myjino.ru", karman_id=None):
 
 
 def _pool_ready(monkeypatch, tmp_path):
-    """Локальный пул «включён как источник» — так, как в прод-окружении."""
+    """Локальный пул «включён как источник» — так, как в прод-окружении.
+
+    Готовность пула задаётся **явно**: подменяем `_pool_enabled`, потому что
+    настоящий пул на машине разработчика (модуль пула импортируется и каталог
+    существует) — это случайное обстоятельство, а не условие теста. Без
+    подмены тест проходил на Windows (кэш модуля был прогрет чужим тестом) и
+    падал на Linux, где модуля пула нет: тест проверяет порядок выбора
+    источника, а не наличие пула.
+    """
     monkeypatch.setenv("MINIMAX_LOCAL_POOL", str(tmp_path / "pool"))
     (tmp_path / "pool").mkdir(parents=True, exist_ok=True)
     (tmp_path / "pool" / "pool.json").write_text(
         json.dumps({"cards": [], "summary": {}}), encoding="utf-8"
     )
+    monkeypatch.setattr(mx, "_pool_enabled", lambda: True)
 
 
 def test_source_defaults_to_karman_with_local_reserve(monkeypatch, tmp_path):
