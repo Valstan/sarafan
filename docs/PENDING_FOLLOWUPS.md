@@ -87,7 +87,8 @@
 
 ## ⏳ В процессе
 
-- **P297** [⏳ Разбор предложений сети алгоритмом: код готов, не выкачен на боевую машину](pending/P297-razbor-predlozheniy-seti-algoritmom-ne-vykachen.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
+- **P301** [⏳ Веб боевого контура не перезапущен после выкачки — процесс в сессии 0, нужен повышенный PowerShell](pending/P301-veb-boevogo-kontura-ne-perezapushchen-posle-vykatchki.md) · `⏱ 2026-12-22 · snooze 0 · fresh`
+- **P297** [⏳ Разбор предложений сети алгоритмом выкачен на боевую машину — ждёт приёмки на живой базе](pending/P297-razbor-predlozheniy-seti-algoritmom-ne-vykachen.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
 - **P249** [⏳ Физические шаги после переезда: VPS удалён, DNS на снятом боксе, туннель витрины](pending/P249-fizicheskie-shagi-posle-pereezda-udalit-vps-dns-sosedi.md) · `⏱ 2026-11-27 · snooze 0 · fresh`
 - **P230** [🟡 MAX-канал рекламных заявок: карточка с фото и кнопкой ответа + нейросетевой судья](pending/P230-max-kanal-reklamnyh-zayavok.md) · `⏱ 2026-11-20 · snooze 0 · fresh`
 - **P225** [⏳ Пилот единого профиля жителя (#386): слой условий услуг + ассистент](pending/P225-pilot-386-usloviya-uslug-i-assistent.md) · `⏱ 2026-11-11 · snooze 0 · fresh`
