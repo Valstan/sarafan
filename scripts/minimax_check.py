@@ -44,7 +44,6 @@ from modules.classifier import headless, rules  # noqa: E402
 from modules.minimax_engine import (  # noqa: E402
     _match_lease_account,
     account_sort_key,
-    claim_points,
     discover_accounts,
     signin_panel,
 )
@@ -148,8 +147,10 @@ async def main() -> int:
             "claimed": today.get("status") == 3,
         }
         if args.verify and panel and today.get("status") == 2:
-            # Авто-чекин: забрать очки, если клетка позволяет.
-            entry["claim"] = claim_points(account)
+            # Авто-чекин очков убран: забор суточной клетки (`signin/claim`)
+            # запрещён решением владельца 15.12 — модуль `minimax_vendor_http`
+            # клетку не берёт, и функция `claim_points` в проекте не существует.
+            entry["claimable_note"] = "забор клетки запрещён решением владельца (15.12)"
         report["accounts"].append(entry)
 
     accounts.sort(key=account_sort_key)

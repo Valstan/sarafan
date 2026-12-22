@@ -65,6 +65,7 @@
 ---
 
 ## 🔴 Блокеры
+- **P296** [🔴 Троттлинг вендора 1400011431 блокирует выдачу КАРМАНА](pending/P296-vendor-trottling-blocks-karman-issuance.md) · `вчера 2026-12-15 · snooze 0 · fresh`
 
 
 - **P289** [🔴 Раскатка групп: VALSTAN и MAMA, MAMA владеет — права не передаются; риск заморозки MAMA принят](pending/P289-vladelenie-novyh-soobshchestv-mama.md) · `⏱ 2026-12-03 · snooze 0 · fresh`

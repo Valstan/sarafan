@@ -80,11 +80,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
 from modules import (
+    karman_basket,
     karman_minimax,
     minimax_capacity,
     minimax_cli_reap,
     minimax_failover,
     minimax_local_pool,
+    minimax_vendor_http,
 )
 
 logger = logging.getLogger(__name__)
@@ -370,6 +372,29 @@ ACCOUNT_BLIND_REASONS = (
 REASON_LOCAL_POOL_UNAVAILABLE = "local_pool_unavailable"
 #: Источник аккаунтов — локальный пул.
 SOURCE_LOCAL_POOL = "local_pool"
+#: Источник аккаунтов — **аренда у Кармана** (``GET /api/minimax/accounts/available``).
+#: В журнале расхода это видно отдельной строкой — «откуда взят аккаунт».
+SOURCE_KARMAN_LEASE = "karman_lease"
+#: Какой источник выбран (конфигурация, а не факт на диске):
+#:   ``karman``            — только Карман; при отказе работа встанет;
+#:   ``karman_then_local`` — сначала Карман, при честной пустоте/отказе — резерв
+#:                            (локальный пул). По умолчанию: так решено 15.12.2026 —
+#:                            «локальный пул остаётся резервом»;
+#:   ``local_pool``        — прежнее поведение (только локальный пул) — это и есть
+#:                            откат, одна строка в окружении.
+ENV_ACCOUNT_SOURCE = "MINIMAX_ACCOUNT_SOURCE"
+DEFAULT_ACCOUNT_SOURCE = "karman_then_local"
+#: **Рычаг отката на диске** — правится на лету, без перезапуска воркеров.
+#:
+#: Файл: ``<рабочая область>/source-override.txt`` (путь переопределяется
+#: переменной ``MINIMAX_SOURCE_OVERRIDE_FILE``). Внутри — одна из строк:
+#: ``karman`` / ``karman_then_local`` / ``local_pool``.
+#:
+#: ⚠️ **Рычаг важнее переменной окружения:** аварийный откат должен сработать
+#: за секунды, а перезапуск боевых воркеров — решение владельца. Поэтому
+#: приоритет: файл → переменная окружения → значение по умолчанию.
+ENV_SOURCE_OVERRIDE_FILE = "MINIMAX_SOURCE_OVERRIDE_FILE"
+SOURCE_OVERRIDE_NAME = "source-override.txt"
 #: Отмечать ли активацию в журнале Кармана (``POST /api/minimax/activations``).
 #:
 #: По контракту 14.11 (ответ Кармана, id 142) — **не отмечаем**: «в карман
@@ -718,20 +743,25 @@ def account_sort_key(account: MinimaxAccount) -> Tuple[int, int, int, int]:
 def _http_json(
     url: str, token: str, *, method: str = "GET", timeout: float = 20.0
 ) -> Tuple[int, Dict[str, Any]]:
-    """HTTP к панели MiniMax. Сеть/протокол → ``(0, {...})``, как у DeepSeek."""
+    """HTTP к панели MiniMax. Сеть/протокол → ``(0, {...})``, как у DeepSeek.
+
+    ⚠️ **Маршрут — через рабочие edge-IP**, а не по DNS машины: DNS отдаёт
+    вендору целые мёртвые пулы (``213.155.157.x`` — живая находка 15.12.2026,
+    нитка ``P296``), и тогда панель не читается вовсе ⇒ движок считает, что
+    очков нет, и выжигает пул впустую. Подробности — в
+    :mod:`modules.minimax_vendor_http`.
+    """
     headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
-    req = urllib.request.Request(url, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", "replace")
-            return resp.status, json.loads(body)
-    except urllib.error.HTTPError as exc:
+    res = minimax_vendor_http.request(method, url, headers=headers, timeout=timeout)
+    if res.get("network_error"):
+        return 0, {"error": str(res.get("error") or "нет ответа"), "route": res.get("route")}
+    payload = res.get("json")
+    if not isinstance(payload, dict):
         try:
-            return exc.code, json.loads(exc.read().decode("utf-8", "replace"))
-        except Exception:  # noqa: BLE001
-            return exc.code, {}
-    except Exception as exc:  # noqa: BLE001
-        return 0, {"error": "%s: %s" % (type(exc).__name__, str(exc)[:200])}
+            payload = json.loads(str(res.get("text") or "{}"))
+        except ValueError:
+            payload = {}
+    return int(res.get("status") or 0), payload
 
 
 def signin_panel(account: MinimaxAccount, *, force: bool = False) -> Optional[Dict[str, Any]]:
@@ -761,55 +791,103 @@ def signin_panel(account: MinimaxAccount, *, force: bool = False) -> Optional[Di
     return payload
 
 
-def claim_points(account: MinimaxAccount) -> Dict[str, Any]:
-    """Забрать очки за сегодня.
+def _account_verdict(account: MinimaxAccount) -> Dict[str, Any]:
+    """Аккаунт годен к работе? Проверка — **в нашей сети** (правило владельца 15.12).
 
-    ``claim_result``: 1 — начислили, 2 — «уже получено» (идемпотентно за сутки).
+    Новая схема выдачи: предварительной проверки нет, клетку никто не забирает
+    заранее. Потребитель **сам** проверяет аккаунт и, если тот не рабочий,
+    просит **следующий** (отказ на сервер не отправляется — правило владельца
+    15.12, 14:58).
+
+    Проверка — ``credit/details?page_size=100`` через маршрут к рабочим нодам
+    вендора (:mod:`modules.minimax_vendor_http`):
+
+    * ``page_size=100`` обязателен: без него вендор отдаёт 20 строк леджера из
+      ``total_count``, остаток выходит **заниженным**, и «очки кончились»
+      становится ложью;
+    * остаток берётся **панельный** (``remaining_amount`` по грантам), а не
+      номинал суточной клетки: очки в пуле накопились за месяц.
+
+    Вердикты:
+
+    * ``ready`` — пара принимается, остаток виден ⇒ аккаунт берём;
+    * ``empty`` — очков нет ⇒ берём следующий;
+    * ``dead`` — пара не принимается ⇒ вход можно продлить (Карман умеет);
+    * ``network`` — ответа нет ⇒ это **сеть**, а НЕ вердикт о токене: аккаунт
+      не выбрасываем, иначе пул выжигается впустую.
     """
     token = account.token()
     if not token:
-        return {"claim_result": 0, "points": 0, "error": "no_token"}
-    url = "%s/minimax-cloud/api/v1/signin/claim?timezone_id=%s" % (
-        AGENT_BASE,
-        SIGNIN_TZ_PARAM,
-    )
-    status, payload = _http_json(url, token, method="POST")
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    if status != 200:
-        return {"claim_result": 0, "points": 0, "error": payload.get("error") or status}
-    return {
-        "claim_result": data.get("claim_result"),
-        "day_no": data.get("day_no"),
-        "points": data.get("points") or 0,
-        "expire_at_ms": data.get("expire_at_ms"),
-    }
-
-
-def _ensure_points(account: MinimaxAccount) -> bool:
-    """Очки на сегодня получены? Если нет — забрать (один раз в сутки)."""
-    panel = account.panel or signin_panel(account)
-    if not panel:
-        return False
-    today = _today_cell(panel)
-    if not today:
-        return False
-    account.activation_index = today.get("day_no")
-    account.claimed_points = int(today.get("points") or 0)
-    if today.get("status") == 3:
+        return {"state": "dead", "why": "нет access-токена", "remaining": None}
+    verdict = minimax_vendor_http.balance(token)
+    state = str(verdict.get("state") or "unknown")
+    why = str(verdict.get("why") or "")
+    if state == "alive":
         account.claimed_today = True
-        return True
-    if today.get("status") != 2:
-        return False
-    result = claim_points(account)
-    account.claimed_today = result.get("claim_result") in (1, 2)
-    if result.get("claim_result") == 1:
-        logger.info(
-            "minimax: аккаунт %s — очки забраны (день %s, %s очков)",
-            account.name,
-            result.get("day_no"),
-            result.get("points"),
+        return {"state": "ready", "why": why, "remaining": verdict.get("remaining")}
+    if state == "empty":
+        return {"state": "empty", "why": why, "remaining": None}
+    if state == "dead":
+        return {"state": "dead", "why": why, "remaining": None}
+    if state == "network":
+        return {"state": "network", "why": why, "remaining": None}
+    return {"state": "unknown", "why": why, "remaining": None}
+
+
+def _verdict_of(account: MinimaxAccount, raw: Any) -> Dict[str, Any]:
+    """Вердикт проверки аккаунта — приведённый к словарю.
+
+    ⚠️ Исторически проверка возвращала булево («аккаунт можно брать»), и
+    подстановки в тестах до сих пор булевы. Поэтому булево приводится здесь:
+    ``True`` → ``ready``, ``False`` → ``empty``.
+    """
+    if isinstance(raw, dict):
+        return raw
+    return {"state": "ready" if raw else "empty", "why": "", "remaining": None}
+
+
+def _ensure_points(account: MinimaxAccount) -> Any:
+    """Аккаунт годен к работе? Возвращает **вердикт** (словарь).
+
+    Имя оставлено прежним — это узнаваемое место проверки аккаунта, но смысл
+    поменян: теперь это **потребительская проверка в своей сети** (панельный
+    остаток), без забора суточной клетки (правило владельца 15.12.2026).
+    """
+    return _account_verdict(account)
+
+
+def _report_failure_to_basket(reason: str, detail: str, *, title: str = "") -> None:
+    """Отдать ошибку потребителя в Корзину промтов своего проекта (fail-soft).
+
+    Ошибка потребителя (отказ по очкам 50110, «Карман не дал аккаунт», сеть)
+    не должна теряться: по заказу владельца (15.12.2026) она уходит в корзину
+    промтов **раздела SARAFAN** на КАРМАНЕ.
+
+    **fail-soft:** корзина — след, а работа — дело. Сбой записи не должен
+    ронять движок, поэтому всё глотается молча.
+    """
+    try:
+        body = "\n".join(
+            [
+                "Автоматическая запись из прод-движка «Сарафан» — не диктовка "
+                "владельца. Взять в работу.",
+                "",
+                "## Что случилось",
+                str(title or reason or "ошибка потребителя MiniMax"),
+                str(detail or "—"),
+                "",
+                "## Где",
+                "- Движок: прод Сарафана (машина владельца)",
+                "- Источник аккаунтов: КАРМАН (резерв — локальный пул)",
+                "",
+                "## Что делать",
+                "Проверить состояние пула КАРМАНА и вендора MiniMax; при отказе "
+                "вендора работа продолжается на резервном локальном пуле.",
+            ]
         )
-    return bool(account.claimed_today)
+        karman_basket.report(str(title or reason or "Ошибка потребителя MiniMax"), body)
+    except Exception as exc:  # noqa: BLE001 — корзина не роняет движок
+        logger.warning("minimax: ошибка в корзину промтов не ушла (%s)", exc)
 
 
 def _report_activation(account_id: Any, account: MinimaxAccount, *, email: str = "") -> bool:
@@ -1947,9 +2025,17 @@ def _chat_local(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any]
     last_detail = ""
 
     for account in accounts[:max_accounts]:
-        if not _ensure_points(account):
-            # Очки сегодня не забрать (уже кончились или ячейка недоступна) —
-            # этот аккаунт в проход не годится.
+        verdict = _verdict_of(account, _ensure_points(account))
+        if verdict.get("state") != "ready":
+            # Аккаунт не годится (очков нет либо пара не принимается) — следующий.
+            #
+            # ⚠️ **Сеть — не вердикт о токене.** Если ответа нет, аккаунт НЕ
+            # выбрасываем (иначе пул выжигается впустую): ждём и пробуем тот же.
+            if verdict.get("state") == "network":
+                last_reason = "vendor_unavailable"
+                last_detail = "вендор не ответил: %s" % verdict.get("why")
+                _report_failure_to_basket(last_reason, last_detail)
+                break
             tried.append(account.name)
             continue
         tried.append(account.name)
@@ -2491,6 +2577,14 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
             duration_ms=int(details.get("elapsed_ms") or 0),
             label=str(kwargs.get("label") or ""),
             attempts=len(tried),
+            # ⚠️ **Откуда взят аккаунт — видно по журналу.** Источник пишем явно:
+            # у арендованного аккаунта это карточка Кармана (её id и почта), а
+            # не карточка локального пула. Без этого в журнале расхода нельзя
+            # отличить «взяли у Кармана» от «взяли из локального пула».
+            source=SOURCE_KARMAN_LEASE,
+            pool_account=str(
+                account.karman_id if account.karman_id is not None else (account.email or "")
+            ),
         )
         return ok, content, details
 
@@ -2525,29 +2619,52 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
     for _attempt in range(max_leases + 1):
         if current is not None:
             # ── 1. Работаем на текущем аккаунте ──
-            if not _ensure_points(current):
-                # «Панель не прочиталась» — это НЕ «очков нет».
+            verdict = _verdict_of(current, _ensure_points(current))
+            if verdict.get("state") != "ready":
+                # «Пара не принимается» — это НЕ «очков нет».
                 #
                 # Живая проверка 23.11: при протухшем access-токене вендор
-                # отвечает на панель 401, а движок делал вывод «очков нет» и
-                # брал следующий аккаунт — пул выедался. Сначала продлеваем
-                # вход ТОГО ЖЕ аккаунта (ручка renew у Кармана); и только
-                # если панель всё равно не читается — считаем, что очков нет.
+                # отвечает 401, а движок делал вывод «очков нет» и брал
+                # следующий аккаунт — пул выедался. Сначала продлеваем вход ТОГО
+                # ЖЕ аккаунта (ручка renew у Кармана); и только если пара и после
+                # продления не принимается — берём следующий.
                 name = current.name
-                panel_unknown = current.panel is None
-                if panel_unknown and renew_account_token(current):
-                    # Панель после продления читаем заново: прежняя кэш-
-                    # строка могла остаться от протухшего токена.
-                    current.panel = None
-                    if not _ensure_points(current):
+                state = str(verdict.get("state") or "")
+                if state == "network":
+                    # Ответа нет — это сеть, а не вердикт о токене: аккаунт не
+                    # выбрасываем и пул не выжигаем.
+                    last_reason = "vendor_unavailable"
+                    last_detail = "вендор не ответил: %s" % verdict.get("why")
+                    _report_failure_to_basket(last_reason, last_detail)
+                    return {
+                        "ok": False,
+                        "reason": last_reason,
+                        "detail": last_detail,
+                        "tried_accounts": tried,
+                    }
+                if state == "dead" and renew_account_token(current):
+                    # Продлили вход ТОГО ЖЕ аккаунта (refresh-цепочка у Кармана
+                    # своя) — проверяем заново.
+                    again = _verdict_of(current, _ensure_points(current))
+                    if again.get("state") != "ready":
+                        if again.get("state") == "network":
+                            last_reason = "vendor_unavailable"
+                            last_detail = "вендор не ответил после продления входа"
+                            _report_failure_to_basket(last_reason, last_detail)
+                            return {
+                                "ok": False,
+                                "reason": last_reason,
+                                "detail": last_detail,
+                                "tried_accounts": tried,
+                            }
                         current = None
                 else:
                     current = None
                 if current is None:
                     last_reason = "accounts_exhausted"
                     last_detail = (
-                        "панель аккаунта %s не читается, вход не продлился" % name
-                        if panel_unknown
+                        "пара аккаунта %s не принимается, вход не продлился" % name
+                        if state == "dead"
                         else "у аккаунта %s сегодня нет очков" % name
                     )
             # Вход продлился и панель прочиталась — работаем на нём же.
@@ -2664,6 +2781,9 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
             )
         except RuntimeError as exc:
             logger.warning("minimax: Карман не ответил (%s)", exc)
+            _report_failure_to_basket(
+                "karman_unavailable", "Карман не ответил: %s" % str(exc)[:200]
+            )
             try:
                 down_ttl = max(
                     1.0, float(os.getenv(ENV_KARMAN_DOWN_TTL) or DEFAULT_KARMAN_DOWN_TTL)
@@ -2683,12 +2803,27 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
             # Причина от Кармана (например ``no_tokens_ready``: аккаунты есть,
             # но ни у одного нет готового входа) — в детали, иначе диагностика
             # врала бы, что свободных аккаунтов нет.
-            last_reason = "accounts_exhausted"
-            last_detail = "у Кармана нет свободных аккаунтов (свободно %s, скоро %s)%s" % (
-                offer.free,
-                offer.soon,
-                ("; причина: " + str(offer.reason)) if offer.reason else "",
-            )
+            #
+            # ⚠️ **`vendor_unavailable`** — отдельная причина (живая проверка
+            # 15.12.2026): вендор режет забор клетки по сети бокса Кармана
+            # (HTTP 429 / код 1400011431). Это **не** «аккаунтов нет» и не
+            # поломка движка: отличаем, чтобы диагностика не врала и чтобы
+            # ошибка ушла в корзину промтов проекта.
+            reason = str(offer.reason or "")
+            if reason == "vendor_unavailable":
+                last_reason = "vendor_unavailable"
+                last_detail = (
+                    "вендор не даёт клетку по сети бокса Кармана "
+                    "(HTTP 429 / код 1400011431) — свободно %s, скоро %s" % (offer.free, offer.soon)
+                )
+            else:
+                last_reason = "accounts_exhausted"
+                last_detail = "у Кармана нет свободных аккаунтов (свободно %s, скоро %s)%s" % (
+                    offer.free,
+                    offer.soon,
+                    ("; причина: " + reason) if reason else "",
+                )
+            _report_failure_to_basket(last_reason, last_detail)
             # Пауза: следующие батчи не должны долбить Кармана впустую.
             try:
                 empty_ttl = max(
@@ -2735,9 +2870,22 @@ def _chat_leased(accounts: List[MinimaxAccount], **kwargs: Any) -> Dict[str, Any
                     "(ждём выдачу access_token в ответе)"
                 )
             continue
-        if not _ensure_points(account):
+        verdict = _verdict_of(account, _ensure_points(account))
+        if verdict.get("state") != "ready":
+            if verdict.get("state") == "network":
+                # Вендор не ответил — сеть, а не вердикт об аккаунте: пул не
+                # выжигаем, ждём и пробуем снова.
+                last_reason = "vendor_unavailable"
+                last_detail = "вендор не ответил: %s" % verdict.get("why")
+                _report_failure_to_basket(last_reason, last_detail)
+                break
             last_reason = "accounts_exhausted"
             last_detail = "у аккаунта %s сегодня нет очков" % account.name
+            # Отвергнутый аккаунт в список «мёртвых» — чтобы Карман не выдал
+            # его снова: на сервер отказ **не отправляется** (решение владельца
+            # 15.12, 14:58), помним его у себя.
+            if account.karman_id is not None:
+                _note_dead_account(account.karman_id)
             continue
         tried.append(account.name)
         if account_id is None:
@@ -2896,7 +3044,9 @@ def _karman_status(
         logger.info("minimax: внешний источник (Карман): %s", status.get("state"))
     _write_source_status(
         {
-            "source": SOURCE_LOCAL_POOL,
+            # Источник по конфигурации: «Карман» (+ резерв — локальный пул) либо
+            # только локальный пул (откат). По этому файлу видно, что выбрано.
+            "source": _account_source(),
             "karman": status,
             "pool": {
                 "dir": str(minimax_local_pool.pool_dir()),
@@ -3056,6 +3206,39 @@ def _card_busy_remaining_ms(card: Optional[Dict[str, Any]]) -> int:
         return int(moment.timestamp() * 1000 - time.time() * 1000)
     except ValueError:
         return 0
+
+
+def _account_source() -> str:
+    """Какой источник аккаунтов выбран (конфигурация, а не факт на диске).
+
+    Порядок приоритета:
+
+    1. **Рычаг на диске** (``<рабочая область>/source-override.txt``) — он
+       перечитывается на каждый вызов, поэтому откат срабатывает **за секунды**,
+       без перезапуска боевых воркеров (перезапуск — решение владельца);
+    2. переменная окружения ``MINIMAX_ACCOUNT_SOURCE``;
+    3. значение по умолчанию — ``karman_then_local``: источник — **Карман**,
+       локальный пул — резерв.
+
+    Откат на локальный пул — одна строка в этом файле.
+    """
+    raw = ""
+    try:
+        path = Path(
+            os.getenv(ENV_SOURCE_OVERRIDE_FILE) or (_work_area_root() / SOURCE_OVERRIDE_NAME)
+        )
+        # BOM снимаем: файл рычага может быть записан из PowerShell
+        # (``Set-Content -Encoding UTF8``), а лишний ``\ufeff`` сделал бы
+        # значение «неизвестным» — откат молча не сработал бы.
+        raw = path.read_text(encoding="utf-8-sig").strip().lower()
+    except OSError:
+        raw = ""
+    if not raw:
+        raw = (os.getenv(ENV_ACCOUNT_SOURCE) or DEFAULT_ACCOUNT_SOURCE).strip().lower()
+    if raw in ("karman", "karman_then_local", "local_pool"):
+        return raw
+    logger.warning("minimax: неизвестный источник %r — беру %s", raw, DEFAULT_ACCOUNT_SOURCE)
+    return DEFAULT_ACCOUNT_SOURCE
 
 
 def _pool_enabled() -> bool:
@@ -3634,6 +3817,25 @@ def chat(**kwargs: Any) -> Dict[str, Any]:
     accounts = discover_accounts()
     lease = karman_minimax.enabled()
     pool_ready = _pool_enabled()
+    source = _account_source()
+    if source in ("karman", "karman_then_local") and lease:
+        # **Источник — Карман** (решение владельца 15.12.2026: «переключай работу
+        # всю на карман»). Локальный пул — **резерв**, а не аварийный выход: при
+        # честной пустоте или отказе Кармана (например вендорский троттлинг
+        # 1400011431 «Too many free accounts are active from your current
+        # network») работа продолжается на пуле — прод без аккаунтов не
+        # остаётся, и платная страховка (Дипсик) не включается зря.
+        res = _chat_leased(accounts, **kwargs)
+        if res.get("ok") or source == "karman" or not pool_ready:
+            # Без резерва (локального пула на машине нет) отдаём настоящую
+            # причину Кармана — иначе диагностика врала бы («пусто» вместо
+            # «Карман не ответил»).
+            return res
+        logger.warning(
+            "minimax: Карман не дал аккаунт (%s: %s) — ухожу на резерв, локальный пул",
+            res.get("reason"),
+            str(res.get("detail") or "")[:120],
+        )
     if pool_ready:
         # Локальный пул — единственный источник. Статус внешнего источника
         # (Кармана) пишем при этом: «karman_unavailable» — это внешний недоступ,
