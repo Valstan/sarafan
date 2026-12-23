@@ -37,6 +37,13 @@ from modules.classifier.zerne.rating import (
 )
 from modules.classifier.zerne.store import ZerneStoreError, load_net, load_net_safe, save_net
 
+
+@pytest.fixture(autouse=True)
+def _enable_zerne_learning(monkeypatch):
+    """Глобальный conftest глушит обучение; тесты хука включают его явно."""
+    monkeypatch.setenv("ZERNE_LEARN_ENABLED", "1")
+
+
 # --- Гранулы ----------------------------------------------------------------
 
 
