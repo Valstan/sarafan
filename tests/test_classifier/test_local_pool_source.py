@@ -535,3 +535,102 @@ def test_paid_budget_counts_rewrite_and_ad_judge(monkeypatch):
     assert spent == 4
     assert allowed is True
     assert set(seen.get("labels") or ()) == {"headless", "post_rewrite", "ad_judge"}
+
+
+# ── P308? Регресс 23.12.2026: профиль рабочей области под конкурентной записью ──
+
+
+def test_consecutive_successes_reuse_the_same_pool_account(pool, monkeypatch):
+    """Успешный вызов не должен сам по себе сменять текущий аккаунт пула."""
+    _script(monkeypatch, [True, True])
+
+    first = mx.chat(system="S", user="U")
+    second = mx.chat(system="S", user="U")
+
+    assert first["ok"] is True and second["ok"] is True
+    assert first["pool_account"] == "acc-1"
+    assert second["pool_account"] == "acc-1", (
+        "после успешного вызова движок потерял текущий аккаунт и взял следующий — "
+        "это сжигает аккаунты с оставшимися очками"
+    )
+    assert [item[0] for item in pool.used] == ["acc-1"]
+
+
+def test_shared_meta_write_keeps_pool_binding_after_partial_read(tmp_path, monkeypatch):
+    """Короткий частичный JSON не должен стирать привязку к аккаунту."""
+    monkeypatch.setenv("MINIMAX_ACCOUNTS_DIR", str(tmp_path / "accounts"))
+    monkeypatch.setenv("MINIMAX_WORK_AREA", "work")
+    work = tmp_path / "accounts" / "work"
+    work.mkdir(parents=True)
+    profile = work / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "account_source": "local_pool",
+                "pool_account_id": "acc-1",
+                "pool_file": "acc-1.json",
+            }
+        ),
+        encoding="utf-8",
+    )
+    real_read = Path.read_text
+    state = {"partial": True}
+
+    def flaky_read(self, *args, **kwargs):
+        if self == profile and state["partial"]:
+            state["partial"] = False
+            return "{"
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", flaky_read)
+
+    mx._write_shared_meta({mx.META_DRY_FAILURES: 1})
+
+    meta = json.loads(profile.read_text(encoding="utf-8"))
+    assert meta["account_source"] == "local_pool"
+    assert meta["pool_account_id"] == "acc-1"
+    assert meta["dry_failures"] == 1
+
+
+def test_concurrent_shared_meta_writes_do_not_lose_pool_binding(tmp_path, monkeypatch):
+    """Параллельные воркеры не видят полузаписанный profile.json и не теряют аккаунт."""
+    import threading
+
+    monkeypatch.setenv("MINIMAX_ACCOUNTS_DIR", str(tmp_path / "accounts"))
+    monkeypatch.setenv("MINIMAX_WORK_AREA", "work")
+    work = tmp_path / "accounts" / "work"
+    work.mkdir(parents=True)
+    profile = work / "profile.json"
+    profile.write_text(
+        json.dumps(
+            {
+                "account_source": "local_pool",
+                "pool_account_id": "acc-1",
+                "pool_file": "acc-1.json",
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad = []
+    stop = threading.Event()
+
+    def writer():
+        for i in range(200):
+            mx._write_shared_meta({mx.META_DRY_FAILURES: i})
+        stop.set()
+
+    def reader():
+        while not stop.is_set():
+            data = mx._read_profile_meta(work)
+            if data.get("pool_account_id") != "acc-1":
+                bad.append("lost")
+
+    t_writer = threading.Thread(target=writer)
+    t_reader = threading.Thread(target=reader)
+    t_writer.start()
+    t_reader.start()
+    t_writer.join(timeout=30)
+    stop.set()
+    t_reader.join(timeout=30)
+
+    assert not bad, f"profile.json под конкурентной записью терял привязку: {bad[:5]}"
