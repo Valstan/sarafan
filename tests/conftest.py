@@ -20,8 +20,11 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 # «слот занят». Тесты самого механизма включают его явно и подставляют Redis.
 os.environ.setdefault("MINIMAX_CLI_CAPACITY_ENABLED", "0")
 
-# Тесты не должны дообучать боевую модель ЗЕРНО, даже если она лежит в рабочем дереве.
+# Тесты не должны дообучать боевую модель ЗЕРНО, даже если она лежит в рабочем
+# дереве: ни онлайн-обучение на вердиктах, ни обучение на реакции оператора.
+# Тесты самого хука включают выключатели явно и подставляют tmp-путь.
 os.environ.setdefault("ZERNE_ONLINE_LEARN_ENABLED", "0")
+os.environ.setdefault("ZERNE_LEARN_ENABLED", "0")
 
 from datetime import datetime  # noqa: E402
 from unittest.mock import AsyncMock, MagicMock  # noqa: E402
