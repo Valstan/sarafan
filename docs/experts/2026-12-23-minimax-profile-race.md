@@ -94,7 +94,7 @@ JSON → `_read_profile_meta` возвращает `{}` → `_current_pool_card(
 - Полный `pytest tests/ -q` — **5865 passed, 1 failed, 61 skipped**; единственное
   падение — известный окруженческий `tests/test_classifier/test_local_engine.py::test_daemon_local_mode_runs_command_without_ssh`
   (на машине нет WSL), к правке не относится.
-- PR: #PRNUM · CI `test (3.12)` — см. гейт PR.
+- PR: #1446 · CI `test (3.12)` — см. гейт PR.
 - После merge: `git pull` и перезапуск воркеров `setka-celery-worker` и
   `setka-celery-worker-wave` (человеческий гейт #025) — только тогда новый код
   начнёт работать в бою.
