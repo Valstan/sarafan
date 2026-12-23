@@ -69,7 +69,7 @@
   файловая блокировка; статистика `online_learns`; отчёт `skipped_themes`.
 - `scripts/zerne_train.py`: `--limit 60000` и `--accuracy-target 0.83` по
   умолчанию, `--margin 0`, отчёт со статистикой и целью точности.
-- Модель переобучена на боевом корпусе (59 291 вердикт).
+- Модель переобучена на боевом корпусе (59 290 вердиктов).
 
 ## Вердикт критика
 
@@ -92,7 +92,7 @@
 |---|---|
 | `pytest tests/test_classifier/test_zerne.py -q` | **53 passed** |
 | `pytest tests/test_classifier/test_zerne.py tests/test_classifier/test_service.py -q` | **82 passed** |
-| `scripts/zerne_train.py --limit 60000 --accuracy-target 0.83` | действие 23,74 % при 86,97 %; тема 15,62 % при 86,37 %; 396 442 Б; 3,76 мс/пост |
+| `scripts/zerne_train.py --limit 60000 --accuracy-target 0.83` | действие 24,18 % при 87,07 %; тема 15,59 % при 85,62 %; 398 267 Б; 3,8–8,3 мс/пост |
 | `scripts/zerne_train.py --limit 60000 --accuracy-target 0.90` | действие 13,67 % при 90,66 % |
 | `scripts/zerne_train.py --limit 60000 --accuracy-target 0.80` | действие 32,91 % при 83,56 % |
 | `pre-commit run --files …` | black/isort/flake8/гейты — см. прогон |
