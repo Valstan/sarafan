@@ -102,7 +102,7 @@
 
 ## Приёмка
 
-- PR: #PRNUM · CI `test (3.12)` — см. гейт PR.
+- PR: #1447 · CI `test (3.12)` — см. гейт PR.
 - `pre-commit run --all-files` — Passed; полный `pytest` — см. CI.
 - После merge: перезапустить `setka-celery-worker` (там `record_verdicts` и
   онлайн-хук) и `setka-celery-worker-wave` (там переписывание/сводки); модели
