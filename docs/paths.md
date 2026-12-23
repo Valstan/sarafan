@@ -13,9 +13,10 @@
 - **Агентный слой:** `gateway_mcp/` (реестр инструментов, цикл агента, профили)
 - **Локальный стенд (Windows):** `infra/windows/` (замена systemd-юнитов)
 - **Микросеть сортировки постов:** `modules/classifier/zerne/` (символьные
-  признаки, счётчики, пороги, ростки) + `scripts/zerne_train.py`,
+  признаки трёх слоёв, счётчики, нормированный подъём, пороги, ростки) + `scripts/zerne_train.py`,
   `scripts/zerne_rating_train.py` — живёт в тени, публикацией не управляет
-  ([ADR-0031](adr/0031-zerne-mikroset-sortirovki-postov.md))
+  ([ADR-0031](adr/0031-zerne-mikroset-sortirovki-postov.md),
+  [ADR-0032](adr/0032-zerne-peresborka-normirovannyy-podyom.md))
 
 ## 2) Потоки данных (основные)
 

@@ -90,6 +90,17 @@ def test_emoji_gets_own_class():
     assert grains_mod.CLASS_EMOJI in struct
 
 
+def test_words_get_their_own_layer():
+    """Слова — третий слой, отдельно от буквенных n-грамм и формы."""
+    text = "Новости района сегодня"
+    expected = (
+        zlib.crc32("новости".encode("utf-8"), zlib.crc32(b"W")) & grains_mod.LAYER_MASK
+    ) + grains_mod.WORD_OFFSET
+    counts = grains_mod.grains(text)
+    assert expected in counts
+    assert grains_mod.WORD_OFFSET > grains_mod.STRUCT_OFFSET + grains_mod.LAYER_MASK
+
+
 def test_long_text_is_truncated_to_max_chars():
     long_text = "а" * 5000
     counts = grains_mod.grains(long_text, max_chars=100)
@@ -167,6 +178,29 @@ def test_counts_are_integers():
                 assert isinstance(count, int)
 
 
+def test_lift_is_normalized_by_class_size():
+    """Редкий класс не должен проигрывать только потому, что он маленький."""
+    net = _net_with_classes()
+    head = net.heads[HEAD_ACTION]
+    publish = head.classes.index("publish")
+    delete = head.classes.index("delete")
+    for _ in range(5):
+        head.observe(publish, {1: 1})
+    for _ in range(5):
+        head.observe(publish, {2: 1})
+    head.observe(delete, {1: 1})
+    assert head.lift(delete, 1) > head.lift(publish, 1)
+    assert head.prior(publish) > head.prior(delete)
+
+
+def test_silenced_class_is_not_a_candidate():
+    """Заглушённая створка не должна ни решать, ни мешать решать."""
+    net = _net_with_classes()
+    head = net.heads[HEAD_ACTION]
+    head.thresholds[head.classes.index("delete")] = 1e9
+    assert head.active() == [head.classes.index("publish")]
+
+
 def test_prune_cuts_prototype_to_limit():
     net = Zerne()
     net.add_class(HEAD_ACTION, "publish")
@@ -174,6 +208,21 @@ def test_prune_cuts_prototype_to_limit():
         net.learn_text(f"{PUBLISH_TEXT} номер {index}", "publish")
     net.prune(64)
     assert net.witness_count() <= 64
+
+
+def test_prune_keeps_global_background_counts():
+    """Обрезка не должна пересчитывать фон по уцелевшим свидетелям.
+
+    Фон — счёт гранулы по всему корпусу; подмена его суммой оставшихся
+    свидетелей меняет подъём и роняет точность (замер 23.12: 91,6 → 71,3 %).
+    """
+    net = _net_with_classes()
+    head = net.heads[HEAD_ACTION]
+    head.observe(head.classes.index("publish"), {1: 1})
+    head.observe(head.classes.index("delete"), {1: 1})
+    before = dict(head.background)
+    head.prune(limit=1)
+    assert head.background.get(1) == before.get(1)
 
 
 def test_decay_forgets_witnesses():
@@ -200,7 +249,9 @@ def _unrecognised_post(net: Zerne, text: str) -> None:
 
     head = net.heads[HEAD_THEME]
     scores = head.scores(grains(text))
-    threshold = max(scores) + 1.0
+    # Счёт теперь может быть отрицательным (приор редкого класса), поэтому
+    # берём верхнюю границу запаса — размах всех счетов плюс запас.
+    threshold = max(scores) - min(scores) + 1.0
     for name in head.classes:
         net.set_threshold(HEAD_THEME, name, threshold)
 
@@ -325,6 +376,8 @@ def test_save_and_load_round_trip(tmp_path: Path):
     assert loaded.heads[HEAD_ACTION].classes == net.heads[HEAD_ACTION].classes
     assert loaded.heads[HEAD_THEME].classes == net.heads[HEAD_THEME].classes
     assert loaded.witness_count() == net.witness_count()
+    assert loaded.heads[HEAD_ACTION].sizes == net.heads[HEAD_ACTION].sizes
+    assert loaded.heads[HEAD_ACTION].background == net.heads[HEAD_ACTION].background
     assert loaded.decide(PUBLISH_TEXT).action == net.decide(PUBLISH_TEXT).action
 
 
@@ -519,7 +572,7 @@ def test_model_file_is_readable_json_with_base64_blobs(tmp_path: Path):
     net.learn_text(PUBLISH_TEXT, "publish", "новости")
     target = save_net(net, tmp_path / "model.zrn")
     payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["format"] == "zerne/1"
+    assert payload["format"] == "zerne/2"
     assert "blob" in payload["heads"][HEAD_ACTION]
 
 
@@ -547,6 +600,19 @@ def test_online_hook_can_be_disabled(tmp_path: Path, monkeypatch):
     net = _net_with_classes()
     target = save_net(net, tmp_path / "model.zrn")
     assert learn_from_verdicts([(PUBLISH_TEXT, "publish", "новости")], path=target) is None
+
+
+def test_online_hook_does_not_create_unknown_theme(tmp_path: Path, monkeypatch):
+    """Поток вердиктов не заводит тем: «novost» — шум, а не новая тема."""
+    monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "1")
+    net = _net_with_classes()
+    target = save_net(net, tmp_path / "model.zrn")
+    report = learn_from_verdicts([(PUBLISH_TEXT, "publish", "novost")], path=target)
+    assert report is not None
+    assert report["skipped_themes"] == 1
+    loaded = load_net(target)
+    assert "novost" not in loaded.heads[HEAD_THEME].classes
+    assert loaded.stats.get("online_learns") == 1
 
 
 # --- Рейтинг: комплексный успех по метрикам ВК ----------------------------

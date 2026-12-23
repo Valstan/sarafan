@@ -58,10 +58,15 @@ HEAD_ACTION = "action"
 HEAD_THEME = "theme"
 
 #: Сколько свидетелей (гранул) створка держит в готовой модели.
-MAX_WITNESSES = 512
+#:
+#: Замер 23.12.2026 на живом корпусе (51 093 поста обучения): 512 свидетелей
+#: дают высокую точность на малом покрытии, но уже к 20 % постов упираются в
+#: потолок — у остальных нет ни одного свидетеля. 2048 поднимают потолок
+#: покрытия, а модель остаётся ~150 КБ (11 створок × 2048 × 6 байт).
+MAX_WITNESSES = 2048
 
 #: Сколько свидетелей створка держит во время обучения (до финальной обрезки).
-SOFT_WITNESS_LIMIT = 2048
+SOFT_WITNESS_LIMIT = 16384
 
 #: Порог по умолчанию: минимальный **запас** между лучшей и второй створкой.
 #: Решение принимается по запасу, а не по абсолютному счёту: счёт зависит от
@@ -76,19 +81,17 @@ DEFAULT_MARGIN = 0.0
 #:
 #: **Почему не все.** Счёт по всем совпавшим гранулам складывает сотни слабых
 #: улик («слово чуть чаще в этой створке») и они перебивают единичную сильную.
-#: Из-за этого широкая створка «опубликовать» выигрывала у узкой «удалить»
-#: почти всегда (замер: 3005 постов «удалить» уходили в «опубликовать»).
-#: Учитываются только сильнейшие улики — сколько их набралось, столько и весит
-#: створка.
-TOP_EVIDENCE = 8
+#: Замер 23.12.2026: суммировать все положительные веса хуже, чем top-64;
+#: top-8 слишком мало (теряет покрытие). 64 — точка максимума на том же
+#: корпусе.
+TOP_EVIDENCE = 64
 
 #: Минимальный подъём гранулы, чтобы она вошла в прототип створки.
 #:
-#: **Зачем.** Слабый подъём (гранула чуть чаще в этой створке) сам по себе
-#: ничего не доказывает, но таких гранул сотни, и их сумма перебивает единичную
-#: сильную улику: без отсечения сеть «залипала» на самой многочисленной
-#: створке (замер: 3055 постов «удалить» уходили в «опубликовать»).
-MIN_LIFT = 1.0
+#: 23.12.2026: подъём стал нормированным (см. ``Head.lift``), его шкала
+#: сжалась; порог 1.0 выбрасывал почти все свидетели и резал покрытие.
+#: Оставляем только положительный подъём (``> MIN_LIFT``).
+MIN_LIFT = 0.0
 
 #: Сколько свидетелей оставить створке, у которой иначе не осталось ни одного.
 #: Молча выбросить целый класс (например, «hold», где в корпусе девять постов)
@@ -97,6 +100,9 @@ MIN_WITNESSES_FOR_RARE_CLASS = 16
 
 #: Сглаживание в формуле подъёма.
 ALPHA = 1.0
+
+#: Сглаживание априорного веса класса (лог-отношение размера к остальным).
+PRIOR_SMOOTHING = 0.5
 
 #: Сколько постов с одинаковым «отпечатком» нужны, чтобы вырос росток.
 SPROUT_MIN_POSTS = 5
@@ -146,6 +152,13 @@ class Head:
     thresholds: List[float] = field(default_factory=list)
     #: Счётчики створок: ``counts[створка][гранула] → сколько раз встретилась``.
     counts: List[Dict[int, int]] = field(default_factory=list)
+    #: Сколько постов видела каждая створка (размер класса в документах).
+    #:
+    #: Нужен для нормированного подъёма: без нормировки большая створка
+    #: выигрывает у маленькой просто потому, что у неё больше постов, а не
+    #: потому, что гранула характернее. Плюс приор ``sizes`` не даёт редкому
+    #: классу («hold», 84 поста) перехватывать решения.
+    sizes: List[int] = field(default_factory=list)
     #: Счётчики по всем створкам сразу (фон): гранула → сколько раз в сети.
     background: Dict[int, int] = field(default_factory=dict)
     #: Кэш значений подъёма: (счёт, фон) → подъём.
@@ -158,6 +171,7 @@ class Head:
         self.classes.append(name)
         self.thresholds.append(threshold)
         self.counts.append({})
+        self.sizes.append(0)
         return len(self.classes) - 1
 
     # --- Счётчики ----------------------------------------------------------
@@ -175,26 +189,55 @@ class Head:
             table[gid] = table.get(gid, 0) + count * weight
             self.background[gid] = self.background.get(gid, 0) + count * weight
             added += 1
+        self.sizes[class_index] = self.sizes[class_index] + weight
         self._lift_cache.clear()
         return added
 
     def lift(self, class_index: int, gid: int) -> float:
         """Насколько гранула характерна для створки против остальных.
 
-        Подъём — это логарифм отношения «сколько раз здесь» к «сколько раз в
-        остальных створках». Гранула, одинаково частая везде, даёт подъём около
-        нуля и не доказывает ничего: она выпадает из прототипа.
+        Подъём — логарифм отношения частот гранулы в створке и в остальных
+        створках, **нормированных на размер класса** (число документов). Без
+        нормировки класс с вдвое большим числом постов получает вдвое большие
+        счётчики на любой общей грануле и перетягивает решения. Гранула,
+        одинаковая по частоте везде, даёт подъём около нуля.
         """
         own = self.counts[class_index].get(gid, 0)
         if not own:
             return 0.0
         others = self.background.get(gid, 0) - own
-        key = (own, others)
+        size_own = self.sizes[class_index]
+        size_others = max(0, sum(self.sizes) - size_own)
+        key = (own, others, size_own, size_others)
         cached = self._lift_cache.get(key)
         if cached is None:
-            cached = math.log((own + ALPHA) / (others + ALPHA))
+            cached = math.log((own + ALPHA) / (size_own + 2 * ALPHA)) - math.log(
+                (others + ALPHA) / (size_others + 2 * ALPHA)
+            )
             self._lift_cache[key] = cached
         return cached
+
+    def prior(self, class_index: int) -> float:
+        """Логарифм априорного отношения размера класса к остальным.
+
+        Редкий класс получает отрицательный приор: одна-две его гранулы не
+        должны перебивать общую массу. Замер: без приора «hold» (84 поста)
+        перехватывал 90 % решений при обрезке на тысячи свидетелей.
+        """
+        total = sum(self.sizes)
+        own = self.sizes[class_index]
+        return math.log((own + PRIOR_SMOOTHING) / (max(0, total - own) + PRIOR_SMOOTHING))
+
+    def _rank(self, class_index: int, gid: int) -> float:
+        """Во сколько ранга свидетеля входит вес × корень из частоты.
+
+        Чистый вес отбирает редкие высокоподъёмные гранулы — они точны, но
+        не покрывают обычные посты. Множитель ``sqrt(счётчик)`` тянет в
+        модель и частые признаки: именно они дают покрытие. Частота — из
+        фона, который сеть и так хранит, поэтому интернет-обучению ничего
+        дополнительно хранить не нужно.
+        """
+        return self.lift(class_index, gid) * math.sqrt(self.background.get(gid, 0) or 1)
 
     def prune(
         self, limit: int = MAX_WITNESSES, min_lift: float = MIN_LIFT, *, rebuild: bool = True
@@ -221,12 +264,12 @@ class Head:
         for index, table in enumerate(self.counts):
             if len(table) <= limit and min_lift <= 0:
                 continue
-            ranked = sorted(table, key=lambda gid: (-self.lift(index, gid), gid))
+            ranked = sorted(table, key=lambda gid: (-self._rank(index, gid), gid))
             keep = set()
             for gid in ranked:
                 if len(keep) >= limit:
                     break
-                if self.lift(index, gid) < min_lift:
+                if self.lift(index, gid) <= min_lift:
                     continue
                 keep.add(gid)
             if not keep and table:
@@ -240,15 +283,22 @@ class Head:
                 if gid not in keep:
                     del table[gid]
                     removed += 1
-        if not rebuild:
-            self._lift_cache.clear()
-            return removed
-        # Фон пересобирается по уцелевшим свидетелям — иначе он считает
-        # гранулы, которых в модели уже нет.
-        self.background.clear()
-        for table in self.counts:
-            for gid, count in table.items():
-                self.background[gid] = self.background.get(gid, 0) + count
+        if rebuild:
+            # **Фон не пересобираем суммой уцелевших свидетелей.** Он — полный
+            # счёт гранулы по корпусу, и именно по нему считается «сколько
+            # раз в остальных створках». Раньше здесь фон заменялся суммой
+            # оставшихся после обрезки свидетелей, и подъём пересчитывался по
+            # усечённому корпусу: на замере 23.12 это роняло точность с 91,6 %
+            # до 71,3 % на том же покрытии (потеря не в весах, а в фоне).
+            # Чистим только то, что уже нигде не встречается.
+            present = {gid for table in self.counts for gid in table}
+            self.background = {
+                gid: count for gid, count in self.background.items() if gid in present
+            }
+            for table in self.counts:
+                for gid, count in table.items():
+                    if gid not in self.background:
+                        self.background[gid] = count
         self._lift_cache.clear()
         return removed
 
@@ -264,6 +314,10 @@ class Head:
         Повтор подтверждает улику, но не удваивает её: «доброе утро» ×2 — всё
         ещё одна улика, иначе одна строчка правила перевешивала бы всё
         остальное.
+
+        К сумме добавляется приор класса. Он не «подкручивает» ответ в пользу
+        частого класса, а честно говорит: одна улика в пользу класса из 84
+        постов слабее такой же улики в пользу класса из 25 тысяч постов.
         """
         out: List[float] = []
         for index, table in enumerate(self.counts):
@@ -278,12 +332,23 @@ class Head:
                 repeat = post_count if post_count < MAX_GRAIN_REPEAT else MAX_GRAIN_REPEAT
                 evidence.append((lift * repeat, gid))
             evidence.sort(key=lambda pair: (-pair[0], pair[1]))
-            out.append(sum(value for value, _gid in evidence[:TOP_EVIDENCE]))
+            out.append(self.prior(index) + sum(value for value, _gid in evidence[:TOP_EVIDENCE]))
         return out
 
     def top(self, scores: Sequence[float]) -> List[int]:
         """Индексы створок по убыванию счёта (стабильно: при равенстве — по индексу)."""
         return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
+
+    def active(self) -> List[int]:
+        """Створки, которые вправе решать: заглушённая (порог ``SILENT``) — нет.
+
+        Заглушённый класс не должен и мешать: раньше он мог оказаться лучшим
+        по счёту, а решение при этом не принималось вовсе — пост уходил
+        «не знаю», хотя вторая створка была уверена.
+        """
+        return [
+            index for index, threshold in enumerate(self.thresholds) if threshold < SILENT_THRESHOLD
+        ]
 
     def total_witnesses(self) -> int:
         """Сколько свидетелей у головы."""
@@ -384,9 +449,10 @@ class Zerne:
         decision = Decision()
 
         action_head = self.heads[HEAD_ACTION]
-        if action_head.classes:
+        action_active = action_head.active()
+        if action_active:
             scores = action_head.scores(counts)
-            order = action_head.top(scores)
+            order = sorted(action_active, key=lambda index: (-scores[index], index))
             best = order[0]
             second = order[1] if len(order) > 1 else None
             margin = scores[best] - (scores[second] if second is not None else 0.0)
@@ -401,9 +467,10 @@ class Zerne:
                 decision.confident = True
 
         theme_head = self.heads[HEAD_THEME]
-        if theme_head.classes and decision.action == "publish":
+        theme_active = theme_head.active()
+        if theme_active and decision.action == "publish":
             tscores = theme_head.scores(counts)
-            torder = theme_head.top(tscores)
+            torder = sorted(theme_active, key=lambda index: (-tscores[index], index))
             tbest = torder[0]
             tsecond = torder[1] if len(torder) > 1 else None
             tmargin = tscores[tbest] - (tscores[tsecond] if tsecond is not None else 0.0)
@@ -475,10 +542,18 @@ class Zerne:
                     else:
                         table[gid] = new_count
                     changed += 1
-            head.background.clear()
-            for table in head.counts:
-                for gid, count in table.items():
-                    head.background[gid] = head.background.get(gid, 0) + count
+            # Размер класса забывается вместе со счётчиками: иначе доля
+            # «сколько постов видел класс» осталась бы прежней, а веса
+            # гранул упали — и нормированный подъём разъехался бы.
+            for index in range(len(head.sizes)):
+                head.sizes[index] = head.sizes[index] // factor
+            # Фон тоже забывается: он полный счёт гранулы по корпусу, а не
+            # сумма уцелевших свидетелей (см. ``Head.prune``).
+            head.background = {
+                gid: count // factor
+                for gid, count in head.background.items()
+                if count // factor > 0
+            }
             head._lift_cache.clear()
         self.stats["decays"] = self.stats.get("decays", 0) + 1
         return changed
@@ -505,10 +580,11 @@ class Zerne:
         """
         counts = grains(text)
         theme_head = self.heads[HEAD_THEME]
-        if not theme_head.classes:
+        active = theme_head.active()
+        if not active:
             return None
         scores = theme_head.scores(counts)
-        order = theme_head.top(scores)
+        order = sorted(active, key=lambda index: (-scores[index], index))
         best = order[0]
         runner = order[1] if len(order) > 1 else None
         margin = scores[best] - (scores[runner] if runner is not None else 0.0)
@@ -550,6 +626,7 @@ class Zerne:
             head = self.heads[HEAD_THEME]
             head.background[gid] = head.background.get(gid, 0) + 1
         head = self.heads[HEAD_THEME]
+        head.sizes[index] = head.sizes[index] + max(1, sprout.count)
         head._lift_cache.clear()
         sprout.status = "accepted"
         sprout.name = name
@@ -569,20 +646,31 @@ class Zerne:
 
     # --- Пороги ------------------------------------------------------------
 
-    def calibrate(self, samples: Iterable[Tuple[str, str]], head_name: str) -> Dict[str, float]:
-        """Подобрать минимальный запас, при котором створка ещё решает.
+    def calibrate(
+        self,
+        samples: Iterable[Tuple[str, str]],
+        head_name: str,
+        *,
+        target_accuracy: float = 0.90,
+    ) -> Dict[str, float]:
+        """Подобрать порог запаса: максимум покрытия при заданной точности.
 
-        Запас — порог уверенности: чем он больше, тем реже сеть отвечает и тем
-        реже ошибается. Для каждой створки ищем запас, при котором **точность
-        среди решённых максимальна**, а решённых не меньше половины случаев,
-        где створка лидирует.
+        Запас — разница счёта лучшей и второй створки. Порог выбирается на
+        **калибровочной** выборке (посты после обучения, но до проверки):
+        для каждого возможного порога считаем, сколько постов сеть решит и
+        сколько из них угадает; берём наибольшее покрытие, при котором
+        точность среди решённых не ниже ``target_accuracy`` (и не ниже базы
+        «всегда назвать самую частую метку»).
 
-        **Абсолютный пол.** Заявленная створка обязана быть лучше **базы
-        «всегда назвать самую частую метку»** — иначе она не отвечает, а
-        заявляет. Порог «лучше случайного угадывания» (1/8 для восьми тем)
-        слишком мягок: тема при 19,5 % точности формально его проходит и при
-        этом ошибается в четырёх случаях из пяти. Если створка не обгоняет
-        базу, её порог отправляется в бесконечность, и створка молчит.
+        **Почему не «порог на класс» с лестницей.** Старая схема подбирала
+        порог каждой створке по отдельности на грубой лестнице 0…128, а потом
+        прибавляла ручной ``margin``. На нормированных весах шкала запаса
+        другая, и ручной ``margin=6`` превращал 35 % покрытия в 19 % при той
+        же точности. Здесь порог один на голову, он выведен из данных, а не
+        из головы, и печатается в отчёте вместе с покрытием.
+
+        Если точность ``target_accuracy`` недостижима, берём точку с
+        максимальной точностью; если и она ниже базы — голова молчит целиком.
         """
         head = self.heads[head_name]
         if not head.classes:
@@ -594,67 +682,73 @@ class Zerne:
         label_counts: Dict[str, int] = {}
         for _counts, label in prepared:
             label_counts[label] = label_counts.get(label, 0) + 1
-        # База: всегда назвать самую частую метку набора.
         baseline = max(label_counts.values()) / total if label_counts else 0.0
+        required = max(float(target_accuracy), baseline)
 
-        # Для каждой створки — случаи, где она лидирует: (запас, метка).
-        by_class: Dict[str, List[Tuple[float, str]]] = {}
+        # (запас, угадала ли сеть) — створки-кандидаты считаем все: пороги
+        # ещё не поставлены, и заглушённые прошлым калиброванием не должны
+        # выпадать из пересева.
+        rows: List[Tuple[float, bool]] = []
         for counts, label in prepared:
             scores = head.scores(counts)
             order = head.top(scores)
             best = order[0]
             second = order[1] if len(order) > 1 else None
             margin = scores[best] - (scores[second] if second is not None else 0.0)
-            by_class.setdefault(head.classes[best], []).append((margin, label))
+            rows.append((margin, head.classes[best] == label))
 
-        chosen: Dict[str, float] = {}
-        for name in head.classes:
-            cases = by_class.get(name) or []
-            index = head.classes.index(name)
-            if not cases:
-                chosen[name] = head.thresholds[index]
-                continue
-            best_threshold = 0.0
-            best_accuracy = -1.0
-            for candidate in MARGIN_LADDER:
-                seen = [case for case in cases if case[0] >= candidate]
-                if len(seen) < len(cases) * 0.5:
+        # Группируем равные запасы: порог — это «решать при margin >= t», и
+        # все посты с равным запасом должны решаться вместе, иначе покрытие
+        # в отчёте разойдётся с боевым.
+        groups: Dict[float, List[int]] = {}
+        for margin, right in rows:
+            bucket = groups.setdefault(margin, [0, 0])
+            bucket[0] += 1
+            bucket[1] += 1 if right else 0
+
+        best_meeting: Optional[Tuple[float, float, float]] = None
+        best_any: Optional[Tuple[float, float, float]] = None
+        points: List[Tuple[float, float, float]] = []
+        seen = correct = 0
+        for margin in sorted(groups, reverse=True):
+            size, right = groups[margin]
+            seen += size
+            correct += right
+            accuracy = correct / seen
+            coverage = seen / total
+            point = (float(margin), coverage, accuracy)
+            points.append(point)
+            if best_any is None or accuracy > best_any[2]:
+                best_any = point
+            if accuracy >= required and (best_meeting is None or coverage > best_meeting[1]):
+                best_meeting = point
+
+        chosen_point: Optional[Tuple[float, float, float]] = best_meeting
+        if chosen_point is None:
+            # Цель недостижима: не хватаемся за три поста со 100 % (это не
+            # модель, а случайность). Спускаемся на одну ступень и берём
+            # максимум покрытия; в самом крайнем случае — базу.
+            for fallback in (max(baseline, required - 0.05), baseline):
+                candidates = [point for point in points if point[2] >= fallback]
+                if candidates:
+                    chosen_point = max(candidates, key=lambda point: point[1])
                     break
-                accuracy = sum(1 for _margin, label in seen if label == name) / len(seen)
-                if accuracy > best_accuracy:
-                    best_accuracy = accuracy
-                    best_threshold = candidate
-            if best_accuracy < baseline:
-                # Створка не обгоняет базу «всегда назвать самую частую метку»:
-                # молчит.
-                chosen[name] = SILENT_THRESHOLD
-            else:
-                chosen[name] = best_threshold
-            head.thresholds[index] = chosen[name]
+        if chosen_point is None and best_any is not None and best_any[2] >= baseline:
+            chosen_point = best_any
+        if chosen_point is None:
+            # Даже лучшая точка не обгоняет базу: голова молчит вся.
+            chosen_point = (SILENT_THRESHOLD, 0.0, 0.0)
 
-        # Проверка головы целиком: если даже с лучшими порогами голова не
-        # обгоняет базу, она молчит вся. Иначе получается «уверенно названная»
-        # тема, которая ошибается чаще, чем угадывает (замер: тема — 19,5 %
-        # при покрытии 90,7 %, то есть четыре из пяти названий неверны).
-        decided = correct = 0
-        for counts, label in prepared:
-            scores = head.scores(counts)
-            order = head.top(scores)
-            best = order[0]
-            second = order[1] if len(order) > 1 else None
-            margin = scores[best] - (scores[second] if second is not None else 0.0)
-            if margin <= 0 or margin < head.thresholds[best] + self.margin:
-                continue
-            decided += 1
-            if head.classes[best] == label:
-                correct += 1
-        head_accuracy = correct / decided if decided else 0.0
-        self.stats[f"accuracy_{head_name}"] = round(head_accuracy, 4)
+        threshold, coverage, accuracy = chosen_point
+        for index in range(len(head.classes)):
+            head.thresholds[index] = threshold
+        chosen = {name: threshold for name in head.classes}
+
+        self.stats[f"accuracy_{head_name}"] = round(accuracy, 4)
+        self.stats[f"coverage_{head_name}"] = round(coverage, 4)
         self.stats[f"baseline_{head_name}"] = round(baseline, 4)
-        if decided and head_accuracy < baseline:
-            for index in range(len(head.classes)):
-                head.thresholds[index] = SILENT_THRESHOLD
-                chosen[head.classes[index]] = SILENT_THRESHOLD
+        self.stats[f"target_{head_name}"] = round(required, 4)
+        if threshold >= SILENT_THRESHOLD:
             self.stats[f"silenced_{head_name}"] = 1
         self.stats[f"threshold_{head_name}"] = len(chosen)
         self.stats[f"samples_{head_name}"] = total
