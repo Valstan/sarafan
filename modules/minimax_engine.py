@@ -1195,27 +1195,26 @@ def materialize_leased_profile(
         return None
     # Кто сейчас в области — для проб и для владельца.
     try:
-        previous_meta = _read_profile_meta(root)
-        meta = {
-            "karman_account_id": account_id,
-            "email": str((getattr(offer, "account", None) or {}).get("email") or ""),
-            "updated_at_ms": int(time.time() * 1000),
-            # День получения токена: отчёт об активации привязан к выдаче,
-            # а не к календарю (вчерашний аккаунт Карман сегодня не выдавал —
-            # его ручка отвечает 404).
-            "leased_day": karman_minimax.moscow_today(),
-        }
-        # Общее состояние пула (счётчик сухих отказов и общая пауза) переживает
-        # смену аккаунта: иначе каждый новый аккаунт обнулял бы счётчик — и
-        # пул снова сжигался бы (живой факт 15.11: 15 аккаунтов за 2 минуты).
-        # Список ключей — один (``SHARED_META_KEYS``): свой список здесь
-        # разошёлся бы с тем, что чистит движок, молча.
-        for key in SHARED_META_KEYS:
-            if key in previous_meta:
-                meta[key] = previous_meta[key]
-        (root / "profile.json").write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        with _profile_meta_lock():
+            previous_meta = _read_profile_meta(root)
+            meta = {
+                "karman_account_id": account_id,
+                "email": str((getattr(offer, "account", None) or {}).get("email") or ""),
+                "updated_at_ms": int(time.time() * 1000),
+                # День получения токена: отчёт об активации привязан к выдаче,
+                # а не к календарю (вчерашний аккаунт Карман сегодня не выдавал —
+                # его ручка отвечает 404).
+                "leased_day": karman_minimax.moscow_today(),
+            }
+            # Общее состояние пула (счётчик сухих отказов и общая пауза) переживает
+            # смену аккаунта: иначе каждый новый аккаунт обнулял бы счётчик — и
+            # пул снова сжигался бы (живой факт 15.11: 15 аккаунтов за 2 минуты).
+            # Список ключей — один (``SHARED_META_KEYS``): свой список здесь
+            # разошёлся бы с тем, что чистит движок, молча.
+            for key in SHARED_META_KEYS:
+                if key in previous_meta:
+                    meta[key] = previous_meta[key]
+            _write_profile_meta(root, meta)
     except OSError:
         pass
     if not refresh_token:
@@ -1252,12 +1251,103 @@ def _read_profile_meta(root: Path) -> Dict[str, Any]:
 
     Файл необязательный: профиль без него работает, но аккаунт не узнаётся по
     выдаче Кармана и активация не отмечается в его журнале.
+
+    Читаем с коротким повтором: писатель старого образца мог успеть обрезать
+    файл (``write_text``), и тогда один миг давал пустой словарь — движок терял
+    привязку к текущему аккаунту пула и брал следующий (23.12.2026).
     """
+    path = root / PROFILE_META_NAME
+    for attempt in range(5):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            # OSError — Windows может на миг запретить чтение во время
+            # os.replace; ValueError — частичный JSON. Оба лечатся повтором.
+            if attempt < 4:
+                time.sleep(0.02)
+                continue
+    return {}
+
+
+def _write_profile_meta(root: Path, meta: Dict[str, Any]) -> bool:
+    """Атомарно записать ``profile.json`` (уникальный temp + ``os.replace``).
+
+    Раньше файл писался через ``Path.write_text``: между truncate и записью
+    другой воркер читал пустой файл, ``_read_profile_meta`` возвращал ``{}``,
+    ``_current_pool_card()`` терял привязку к аккаунту — движок брал следующий
+    аккаунт пула и сжигал его, хотя на счёте оставались тысячи очков.
+    """
+    path = root / PROFILE_META_NAME
+    tmp = path.with_name("%s.%s.tmp" % (path.name, uuid.uuid4().hex[:8]))
     try:
-        data = json.loads((root / PROFILE_META_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        root.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(path))
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        logger.warning("minimax: profile.json не записан", exc_info=True)
+        return False
+
+
+@contextmanager
+def _profile_meta_lock(timeout_sec: float = 15.0, stale_sec: float = 30.0):
+    """Короткий межпроцессный замок на read-modify-write ``profile.json``."""
+    lock_path = accounts_root() / ".profile-meta.lock"
+    deadline = time.monotonic() + timeout_sec
+    handle = None
+    while True:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
+            break
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(str(lock_path))
+            except OSError:
+                age = 0.0
+            if age > stale_sec:
+                try:
+                    os.unlink(str(lock_path))
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() > deadline:
+                logger.warning(
+                    "minimax: не дождались замка profile.json (%.0f с) — пишу без него",
+                    timeout_sec,
+                )
+                yield
+                return
+            time.sleep(0.05)
+        except OSError:
+            break
+    try:
+        yield
+    finally:
+        if handle is not None:
+            try:
+                os.close(handle)
+            except OSError:
+                pass
+        try:
+            os.unlink(str(lock_path))
+        except OSError:
+            pass
+
+
+def _update_profile_meta(root: Path, changes: Dict[str, Any]) -> bool:
+    """Read-modify-write ``profile.json`` под замком — не теряет соседние поля."""
+    with _profile_meta_lock():
+        meta = _read_profile_meta(root)
+        meta.update(changes)
+        return _write_profile_meta(root, meta)
 
 
 def discover_accounts(accounts_dir: Optional[str] = None) -> List[MinimaxAccount]:
@@ -2119,14 +2209,7 @@ def _work_area_account(accounts: List[MinimaxAccount]) -> Optional[MinimaxAccoun
 
 def _remember_exhausted(account: MinimaxAccount) -> None:
     """Пометить: очки этого аккаунта сегодня кончились."""
-    meta = _read_profile_meta(account.root)
-    meta["exhausted_day"] = karman_minimax.moscow_today()
-    try:
-        (account.root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        pass
+    _update_profile_meta(account.root, {"exhausted_day": karman_minimax.moscow_today()})
 
 
 #: Ключи общего состояния «пул без очков» — в профиле рабочей области. Файл
@@ -2182,16 +2265,7 @@ def _shared_meta(accounts_dir: Optional[str] = None) -> Dict[str, Any]:
 
 def _write_shared_meta(values: Dict[str, Any], accounts_dir: Optional[str] = None) -> None:
     """Записать общее состояние пула (счётчик сухих отказов, паузу)."""
-    root = _work_area_root(accounts_dir)
-    meta = _read_profile_meta(root)
-    meta.update(values)
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        (root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        pass
+    _update_profile_meta(_work_area_root(accounts_dir), values)
 
 
 def _karman_pause_active(meta: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
@@ -2365,26 +2439,12 @@ def _activation_attempted_today(account: MinimaxAccount) -> bool:
 
 def _remember_activation_day(account: MinimaxAccount) -> None:
     """Запомнить: этот аккаунт отмечен у Кармана сегодня."""
-    meta = _read_profile_meta(account.root)
-    meta["activation_day"] = karman_minimax.moscow_today()
-    try:
-        (account.root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        pass
+    _update_profile_meta(account.root, {"activation_day": karman_minimax.moscow_today()})
 
 
 def _remember_activation_attempt(account: MinimaxAccount) -> None:
     """Запомнить: отметку активации сегодня уже пробовали (успех или отказ)."""
-    meta = _read_profile_meta(account.root)
-    meta["activation_attempt_day"] = karman_minimax.moscow_today()
-    try:
-        (account.root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        pass
+    _update_profile_meta(account.root, {"activation_attempt_day": karman_minimax.moscow_today()})
 
 
 def _leased_today(account: MinimaxAccount) -> bool:
@@ -3151,22 +3211,21 @@ def materialize_pool_profile(card: Dict[str, Any]) -> Optional[MinimaxAccount]:
     ):
         return None
     try:
-        previous_meta = _read_profile_meta(root)
-        meta = {
-            META_SOURCE: SOURCE_LOCAL_POOL,
-            META_POOL_ACCOUNT_ID: minimax_local_pool.card_id(card),
-            META_POOL_FILE: Path(str(card.get("path") or "")).name,
-            "email": str(data.get("email") or ""),
-            "updated_at_ms": int(time.time() * 1000),
-        }
-        # Общее состояние пула переживает смену аккаунта (иначе каждый новый
-        # аккаунт обнулял бы счётчики — пул снова сжигался бы).
-        for key in SHARED_META_KEYS:
-            if key in previous_meta:
-                meta[key] = previous_meta[key]
-        (root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        with _profile_meta_lock():
+            previous_meta = _read_profile_meta(root)
+            meta = {
+                META_SOURCE: SOURCE_LOCAL_POOL,
+                META_POOL_ACCOUNT_ID: minimax_local_pool.card_id(card),
+                META_POOL_FILE: Path(str(card.get("path") or "")).name,
+                "email": str(data.get("email") or ""),
+                "updated_at_ms": int(time.time() * 1000),
+            }
+            # Общее состояние пула переживает смену аккаунта (иначе каждый новый
+            # аккаунт обнулял бы счётчики — пул снова сжигался бы).
+            for key in SHARED_META_KEYS:
+                if key in previous_meta:
+                    meta[key] = previous_meta[key]
+            _write_profile_meta(root, meta)
     except OSError:
         pass
     logger.info(
@@ -3282,18 +3341,9 @@ def _current_pool_card() -> Optional[Dict[str, Any]]:
 def _clear_current_pool_account() -> None:
     """Забыть текущий аккаунт (он сгорел) — следующий вызов возьмёт новый."""
     root = _work_area_root()
-    meta = _read_profile_meta(root)
-    if not meta:
+    if not _read_profile_meta(root):
         return
-    meta[META_POOL_ACCOUNT_ID] = ""
-    meta[META_POOL_FILE] = ""
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        (root / PROFILE_META_NAME).write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    except OSError:
-        pass
+    _update_profile_meta(root, {META_POOL_ACCOUNT_ID: "", META_POOL_FILE: ""})
 
 
 @contextmanager
