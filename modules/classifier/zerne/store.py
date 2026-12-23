@@ -32,7 +32,10 @@ from typing import Any, Dict, Optional
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, Head, Sprout, Zerne
 
 #: Версия формата: при изменении структуры — новая цифра.
-FORMAT = "zerne/1"
+#: zerne/2 (23.12.2026) добавил размер класса в документах: без него
+#: нормированный подъём не отличить от старого сырого, а старую модель
+#: нельзя молча читать «как будто новая» — порядок полей и смысл другие.
+FORMAT = "zerne/2"
 
 #: Куда сеть кладётся по умолчанию. Каталог ``classifier_run/`` уже в
 #: ``.gitignore`` — это рабочие файлы прогонов, и модель туда по делу.
@@ -63,17 +66,28 @@ def _pack_head(head: Head) -> bytes:
     """Упаковать голову: классы, пороги и счётчики свидетелей.
 
     Формат блоба: ``uint16`` число классов, по ``float32`` порог на класс,
-    затем по ``uint16`` число свидетелей класса и пары ``uint32`` гранула +
-    ``uint16`` счётчик.
+    по ``uint32`` размер класса в документах, затем по ``uint16`` число
+    свидетелей класса и пары ``uint32`` гранула + ``uint16`` счётчик,
+    в конце — полный фон (``uint32`` число гранул, пары ``uint32`` гранула +
+    ``uint16`` счётчик).
     """
     out = bytearray()
     out += struct.pack("<H", len(head.classes))
     for threshold in head.thresholds:
         out += struct.pack("<f", float(threshold))
+    for size in head.sizes:
+        out += struct.pack("<I", max(0, min(0xFFFFFFFF, int(size))))
     for table in head.counts:
         out += struct.pack("<H", len(table))
         for gid in sorted(table):
             out += struct.pack("<IH", gid, min(65535, table[gid]))
+    # Фон храним явно: он — счёт гранулы по ВСЕМУ корпусу, включая гранулы,
+    # выброшенные обрезкой. Собрать его из уцелевших свидетелей — значит
+    # считать подъём по усечённому корпусу (замер: 91,6 % → 71,3 % на том же
+    # покрытии).
+    out += struct.pack("<I", len(head.background))
+    for gid in sorted(head.background):
+        out += struct.pack("<IH", gid, min(65535, head.background[gid]))
     return bytes(out)
 
 
@@ -90,6 +104,10 @@ def _unpack_head(name: str, blob: bytes) -> Head:
         offset += 4
         head.thresholds.append(threshold)
         head.classes.append("")
+    for _ in range(n_classes):
+        (size,) = struct.unpack_from("<I", blob, offset)
+        offset += 4
+        head.sizes.append(size)
     head.counts = []
     for _ in range(n_classes):
         (n_entries,) = struct.unpack_from("<H", blob, offset)
@@ -100,11 +118,19 @@ def _unpack_head(name: str, blob: bytes) -> Head:
             offset += 6
             table[gid] = count
         head.counts.append(table)
-    # Фон собирается из счётчиков: хранить его отдельно незачем, и разойтись
-    # он не может.
-    for table in head.counts:
-        for gid, count in table.items():
-            head.background[gid] = head.background.get(gid, 0) + count
+    if offset < len(blob):
+        (n_bg,) = struct.unpack_from("<I", blob, offset)
+        offset += 4
+        for _ in range(n_bg):
+            gid, count = struct.unpack_from("<IH", blob, offset)
+            offset += 6
+            head.background[gid] = count
+    else:
+        # Модель, собранная вручную без фона: собрать из счётчиков — лучше,
+        # чем упасть.
+        for table in head.counts:
+            for gid, count in table.items():
+                head.background[gid] = head.background.get(gid, 0) + count
     return head
 
 

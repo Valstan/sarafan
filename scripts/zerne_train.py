@@ -268,8 +268,16 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
 
     # Пороги подбираются на отдельной выборке (хвост обучающего периода):
     # подбирать их на обучающих постах — значит заранее знать ответ.
-    net.calibrate(action_head_samples(calibration_posts), HEAD_ACTION)
-    net.calibrate(theme_head_samples(calibration_posts), HEAD_THEME)
+    net.calibrate(
+        action_head_samples(calibration_posts),
+        HEAD_ACTION,
+        target_accuracy=args.accuracy_target,
+    )
+    net.calibrate(
+        theme_head_samples(calibration_posts),
+        HEAD_THEME,
+        target_accuracy=args.accuracy_target,
+    )
 
     # Ростки: посты, которых сеть не узнала, и у которых одинаковый отпечаток.
     for post in fit_posts:
@@ -296,6 +304,8 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "themes": len(theme_classes),
             "action_classes": action_classes,
         },
+        "accuracy_target": args.accuracy_target,
+        "stats": dict(net.stats),
         "train_seconds": round(train_seconds, 2),
         "margin": net.margin,
         "action": action_report,
@@ -378,12 +388,23 @@ async def handle_sprouts(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="обучение микросети сортировки постов (ЗЕРНО)")
-    ap.add_argument("--limit", type=int, default=30000, help="сколько вердиктов взять")
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=60000,
+        help="сколько вердиктов взять (на 60k точность заметно выше, чем на 30k)",
+    )
     ap.add_argument(
         "--margin",
         type=float,
-        default=6.0,
-        help="минимальный запас между створками сверх откалиброванных порогов",
+        default=0.0,
+        help="добавочный запас сверх откалиброванного порога (по умолчанию 0)",
+    )
+    ap.add_argument(
+        "--accuracy-target",
+        type=float,
+        default=0.83,
+        help="точность среди решённых на калибровке, под которую подбирается порог",
     )
     ap.add_argument("--holdout-days", type=int, default=7, help="окно проверки в днях")
     ap.add_argument(
@@ -401,7 +422,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--witnesses",
         type=int,
-        default=512,
+        default=2048,
         help="сколько свидетелей оставить у створки",
     )
     ap.add_argument(
@@ -413,7 +434,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--soft-prune-every",
         type=int,
-        default=500,
+        default=2000,
         help="каждый N-й пост обрезать таблицы (чаще — дорого)",
     )
     ap.add_argument(

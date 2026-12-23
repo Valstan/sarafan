@@ -25,6 +25,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
 
@@ -41,6 +43,51 @@ AGREE_STRENGTH = 1
 _CACHE: Dict[str, Tuple[Zerne, float]] = {}
 _LOCK = threading.Lock()
 _LEARN_LOCK = threading.Lock()
+
+
+@contextmanager
+def _model_lock(target: Path, timeout: float = 15.0):
+    """Межпроцессная блокировка модели на время «прочитать — изменить — записать».
+
+    ``_LEARN_LOCK`` защищает только свой процесс: celery-воркер и wave-воркер
+    живут отдельными процессами и оба пишут один файл после записи вердиктов.
+    Без общей блокировки последний записавший затирает пачку другого —
+    наблюдение теряется молча, а сеть выглядит «обучающейся». Замок — файл
+    рядом с моделью (``O_CREAT|O_EXCL``); застрявший после падения процесса
+    замок снимается по возрасту.
+    """
+    lock_path = target.with_name(target.name + ".lock")
+    deadline = time.monotonic() + timeout
+    handle: Optional[int] = None
+    while handle is None:
+        try:
+            handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - lock_path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > 120:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"модель занята другим процессом: {lock_path}")
+            time.sleep(0.05)
+    try:
+        try:
+            os.write(handle, str(os.getpid()).encode("ascii"))
+        except OSError:
+            pass
+        yield
+    finally:
+        os.close(handle)
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
 
 
 def enabled() -> bool:
@@ -122,41 +169,44 @@ def learn_from_reaction(
     if not text or not text.strip():
         return None
     target = Path(path) if path else _model_path()
-    net = load_cached(target)
-    if net is None:
-        return None
     strength = CORRECTION_STRENGTH if outcome == "correct" else AGREE_STRENGTH
     changed = 0
     try:
-        if verdict_type == "action":
-            label = _label_from(operator_value) or _label_from(ai_value)
-            head = net.heads[HEAD_ACTION]
-            if label and label in head.classes:
-                changed = head.observe(head.classes.index(label), _counts(text), weight=strength)
-        elif verdict_type == "theme":
-            label = _label_from(operator_value) or _label_from(ai_value)
-            if label and label != "мусор" and action == "publish":
-                head = net.heads[HEAD_THEME]
-                if label not in head.classes:
-                    net.add_class(HEAD_THEME, label)
-                changed = head.observe(head.classes.index(label), _counts(text), weight=strength)
+        with _model_lock(target):
+            net = load_cached(target)
+            if net is None:
+                return None
+            try:
+                if verdict_type == "action":
+                    label = _label_from(operator_value) or _label_from(ai_value)
+                    head = net.heads[HEAD_ACTION]
+                    if label and label in head.classes:
+                        changed = head.observe(
+                            head.classes.index(label), _counts(text), weight=strength
+                        )
+                elif verdict_type == "theme":
+                    label = _label_from(operator_value) or _label_from(ai_value)
+                    if label and label != "мусор" and action == "publish":
+                        head = net.heads[HEAD_THEME]
+                        if label not in head.classes:
+                            net.add_class(HEAD_THEME, label)
+                        changed = head.observe(
+                            head.classes.index(label), _counts(text), weight=strength
+                        )
+            except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
+                logger.warning(
+                    "ЗЕРНО: обучение на реакции не удалось: %s: %s", type(exc).__name__, exc
+                )
+                return None
+            # Прототип створок ограничен: без обрезки сеть росла бы вечно.
+            # Фон при обрезке не пересобирается суммой уцелевших свидетелей —
+            # он остаётся полным счётом гранулы по корпусу (см. ``Head.prune``).
+            # Иначе подъём считался бы по усечённому корпусу и модель на диске
+            # разошлась бы с замером.
+            net.prune()
+            save_net(net, target)
+            forget_cache(target)
     except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
-        logger.warning("ЗЕРНО: обучение на реакции не удалось: %s: %s", type(exc).__name__, exc)
-        return None
-    try:
-        # Прототип створок ограничен: без обрезки сеть росла бы вечно.
-        #
-        # Фон при этом **пересобирается**, и это не тот же дефект, что ломал
-        # обучение: при обучении пересборка шла по десяткам раз, пока таблицы
-        # были ещё большими, и подъёмы считались по сужающемуся кругу гранул —
-        # сеть училась на собственном эхе. Здесь таблица уже обрезана (512
-        # свидетелей на створку), пересборка отбрасывает только что добавленные
-        # гранулы, а главное — модель на диске и модель в памяти остаются
-        # одинаковыми: при следующей загрузке фон соберётся ровно так же.
-        net.prune()
-        save_net(net, target)
-        forget_cache(target)
-    except Exception as exc:  # noqa: BLE001
         logger.warning("ЗЕРНО: модель не сохранена: %s: %s", type(exc).__name__, exc)
         return None
     return {"verdict_type": verdict_type, "changed": changed, "strength": strength}
@@ -192,8 +242,9 @@ def learn_from_verdicts(
 
     samples — тройки (text, action, theme). Учимся только тому, что уже
     является допустимой меткой: действие — из классов головы, тема — только
-    у публикуемых постов. Новую тему добавляем створкой (её затем можно
-    переименовать/отклонить ростком — существующий механизм).
+    у публикуемых постов и только из уже существующих створок. Неизвестную
+    тему онлайн не заводим: новый класс создаёт человек (правка/росток), а
+    поток вердиктов приносит и шум (неканонические написания вроде «novost»).
 
     Почему пачкой. Один вызов на вердикт означал бы save/prune на каждый
     пост; пачка из 200 вердиктов обрабатывается одним чтением модели, одной
@@ -204,37 +255,55 @@ def learn_from_verdicts(
         return None
     target = Path(path) if path else _model_path()
     with _LEARN_LOCK:
-        net = load_cached(target)
-        if net is None:
-            return None
-        seen = 0
-        changed = 0
         try:
-            action_head = net.heads[HEAD_ACTION]
-            theme_head = net.heads[HEAD_THEME]
-            for text, action, theme in samples:
-                body = (text or "").strip()
-                if not body or not action:
-                    continue
-                counts = _counts(body)
-                if action in action_head.classes:
-                    changed += action_head.observe(
-                        action_head.classes.index(action), counts, weight=weight
-                    )
-                if action == "publish" and theme and theme != "мусор":
-                    if theme not in theme_head.classes:
-                        net.add_class(HEAD_THEME, theme)
-                    changed += theme_head.observe(
-                        theme_head.classes.index(theme), counts, weight=weight
-                    )
-                seen += 1
-            if not seen:
-                return None
-            net.stats["learns"] = net.stats.get("learns", 0) + seen
-            net.prune()
-            save_net(net, target)
-            forget_cache(target)
-            return {"learned": seen, "changed": changed, "weight": weight}
+            with _model_lock(target):
+                net = load_cached(target)
+                if net is None:
+                    return None
+                seen = 0
+                changed = 0
+                skipped_themes = 0
+                action_head = net.heads[HEAD_ACTION]
+                theme_head = net.heads[HEAD_THEME]
+                for text, action, theme in samples:
+                    body = (text or "").strip()
+                    if not body or not action:
+                        continue
+                    counts = _counts(body)
+                    learned_here = False
+                    if action in action_head.classes:
+                        changed += action_head.observe(
+                            action_head.classes.index(action), counts, weight=weight
+                        )
+                        learned_here = True
+                    # Новые темы онлайн не заводим: вердикт большой модели знает
+                    # лишь те темы, что есть в словаре, а его опечатки и
+                    # неканонические написания — шум («novost», «sport»), который
+                    # навсегда оседал бы в модели пустой створкой. Новую тему
+                    # заводит человек (правка/росток), а не поток вердиктов.
+                    if action == "publish" and theme and theme != "мусор":
+                        if theme in theme_head.classes:
+                            changed += theme_head.observe(
+                                theme_head.classes.index(theme), counts, weight=weight
+                            )
+                            learned_here = True
+                        else:
+                            skipped_themes += 1
+                    if learned_here:
+                        seen += 1
+                if not seen:
+                    return None
+                net.stats["learns"] = net.stats.get("learns", 0) + seen
+                net.stats["online_learns"] = net.stats.get("online_learns", 0) + seen
+                net.prune()
+                save_net(net, target)
+                forget_cache(target)
+                return {
+                    "learned": seen,
+                    "changed": changed,
+                    "weight": weight,
+                    "skipped_themes": skipped_themes,
+                }
         except Exception as exc:  # noqa: BLE001 — фон не имеет права ронять запись
             logger.warning(
                 "ЗЕРНО: онлайн-обучение на вердиктах не удалось: %s: %s",
