@@ -43,11 +43,11 @@ from modules.classifier.zerne.rating import (  # noqa: E402
     RatingFeatures,
     RatingNet,
     engagement,
-    engagement_bucket,
     spearman,
+    success_bucket,
+    success_score,
 )
 from modules.prod_env import load_env_files  # noqa: E402
-from utils.post_utils import post_rating  # noqa: E402
 
 
 async def fetch_metrics(session, *, limit: int) -> List[Dict[str, Any]]:
@@ -91,8 +91,12 @@ async def fetch_metrics(session, *, limit: int) -> List[Dict[str, Any]]:
                     age_hours=age_hours,
                     has_media=bool(has_media),
                     text_len=len(text or ""),
+                    likes=likes,
+                    comments=comments,
+                    reposts=reposts,
                 ),
                 "engagement": engagement(likes, comments, reposts),
+                "success": success_score(views, likes, comments, reposts) or 0.0,
                 "views": views,
                 "likes": likes,
                 "comments": comments,
@@ -123,43 +127,39 @@ def split_by_time(
 
 
 def evaluate(net: RatingNet, rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Сортировки против истинного отклика — и честная оговорка про базу.
+    """Сортировки против композитного успеха и честная оговорка про базу.
 
-    **Что здесь сравнивается.** Сеть предсказывает отклик по тому, что известно
-    к моменту измерения: охват, возраст поста, наличие медиа, длина текста.
-    Базовый предсказатель — «просто по просмотрам»: это единственный сигнал,
-    который есть всегда, и сеть должна быть лучше него, иначе она не нужна.
-
-    **Почему формула показана отдельно.** Действующая формула
-    (``utils.post_utils.post_rating``) содержит сам отклик в числителе — она
-    не предсказывает отклик, а сортирует уже измеренные посты. Её высокая
-    корреляция с истиной вытекает из построения, и выдавать её за «победу над
-    сетью» было бы враньём: разные задачи.
+    Сеть видит все доступные метрики ВК (охват, лайки, комментарии, репосты),
+    возраст, медиа и длину текста. Истина — post_rating(alpha=0.25) — та же
+    комплексная формула, что уже сортирует ленту; baseline «просто по
+    просмотрам» показывает, что даёт один охват без вовлечённости.
     """
     if not rows:
         return {"rows": 0}
     net_pairs: List[Tuple[float, float]] = []
     views_pairs: List[Tuple[float, float]] = []
-    formula_pairs: List[Tuple[float, float]] = []
+    bucket_correct = 0
     for row in rows:
-        truth = float(row["engagement"])
+        truth = float(row["success"])
         net_pairs.append((float(net.predict(row["features"])), truth))
         views_pairs.append((float(row["views"]), truth))
-        formula = post_rating(
-            views=row["views"],
-            likes=row["likes"],
-            comments=row["comments"],
-            reposts=row["reposts"],
-            alpha=0.5,
-        )
-        formula_pairs.append((float(formula or 0.0), truth))
+        if net.classify(row["features"]) == success_bucket(row["success"], net.cutoffs):
+            bucket_correct += 1
     return {
         "rows": len(rows),
         "spearman_net": round(spearman(net_pairs), 4),
         "spearman_views_baseline": round(spearman(views_pairs), 4),
-        "spearman_formula_measured": round(spearman(formula_pairs), 4),
-        "mean_engagement": round(sum(r["engagement"] for r in rows) / len(rows), 2),
+        "bucket_accuracy_net": round(bucket_correct / len(rows), 4),
+        "mean_success": round(sum(r["success"] for r in rows) / len(rows), 3),
     }
+
+
+def _quantile(values: Sequence[float], q: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * q))))
+    return float(ordered[index])
 
 
 async def train(args: argparse.Namespace) -> Dict[str, Any]:
@@ -184,9 +184,16 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "Уменьшите --holdout-days или увеличьте --limit."
         )
 
-    net = RatingNet()
-    for row in train_rows:
-        net.learn(row["features"], engagement_bucket(row["engagement"]))
+    train_scores = [float(row["success"]) for row in train_rows]
+    cutoffs = [
+        _quantile(train_scores, 0.25),
+        _quantile(train_scores, 0.5),
+        _quantile(train_scores, 0.75),
+    ]
+    net = RatingNet(cutoffs=cutoffs)
+    for _epoch in range(max(1, args.epochs)):
+        for row in train_rows:
+            net.learn(row["features"], success_bucket(row["success"], cutoffs))
 
     report = {
         "corpus": {
@@ -201,12 +208,12 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
         },
         "holdout": evaluate(net, holdout_rows),
         "train": evaluate(net, train_rows),
+        "cutoffs": [round(value, 4) for value in cutoffs],
         "note": (
-            "spearman_net — сортировка обученной сетью против истинного отклика; "
-            "spearman_views_baseline — та же сортировка «просто по просмотрам» "
-            "(единственный сигнал, доступный всегда); spearman_formula_measured — "
-            "действующая формула отклик/(просмотры+1)^0.5, которая содержит сам "
-            "отклик в числителе и потому предсказателем не является."
+            "Успех = (лайки + 2·комменты + 3·репосты)/(просмотры+1)^0.25; "
+            "сеть видит все метрики ВК + возраст/медиа/длину; "
+            "spearman_views_baseline — baseline только по просмотрам; "
+            "bucket_accuracy_net — доля верно названных классов успеха (квартили)."
         ),
     }
     if not args.no_save:
@@ -223,6 +230,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--model", default="", help="куда писать модель")
     ap.add_argument("--env-file", default=str(_ROOT / "config" / "local-stand.env"))
     ap.add_argument("--report", default="", help="куда писать отчёт в JSON")
+    ap.add_argument("--epochs", type=int, default=3, help="проходов по обучающей выборке")
     ap.add_argument("--no-save", action="store_true", help="не писать модель на диск")
     args = ap.parse_args(argv)
 

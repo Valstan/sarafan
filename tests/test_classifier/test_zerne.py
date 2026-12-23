@@ -25,9 +25,16 @@ import pytest
 
 from modules.classifier.zerne import grains as grains_mod
 from modules.classifier.zerne.corpus import LabeledPost, split_by_time
-from modules.classifier.zerne.hook import learn_from_reaction
+from modules.classifier.zerne.hook import learn_from_reaction, learn_from_verdicts
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, UNKNOWN, Zerne
-from modules.classifier.zerne.rating import RatingFeatures, RatingNet, engagement_bucket, spearman
+from modules.classifier.zerne.rating import (
+    RatingFeatures,
+    RatingNet,
+    engagement_bucket,
+    spearman,
+    success_bucket,
+    success_score,
+)
 from modules.classifier.zerne.store import ZerneStoreError, load_net, load_net_safe, save_net
 
 # --- Гранулы ----------------------------------------------------------------
@@ -514,3 +521,72 @@ def test_model_file_is_readable_json_with_base64_blobs(tmp_path: Path):
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["format"] == "zerne/1"
     assert "blob" in payload["heads"][HEAD_ACTION]
+
+
+# --- Онлайн-обучение на новых вердиктах большой модели ---------------------
+
+
+def test_online_hook_learns_from_model_verdict_batch(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "1")
+    net = _net_with_classes()
+    target = save_net(net, tmp_path / "model.zrn")
+    report = learn_from_verdicts(
+        [(PUBLISH_TEXT, "publish", "новости"), (DELETE_TEXT, "delete", "")],
+        path=target,
+    )
+    assert report is not None
+    assert report["learned"] == 2
+    loaded = load_net(target)
+    action = loaded.heads[HEAD_ACTION]
+    assert action.counts[action.classes.index("publish")]
+    assert action.counts[action.classes.index("delete")]
+
+
+def test_online_hook_can_be_disabled(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "0")
+    net = _net_with_classes()
+    target = save_net(net, tmp_path / "model.zrn")
+    assert learn_from_verdicts([(PUBLISH_TEXT, "publish", "новости")], path=target) is None
+
+
+# --- Рейтинг: комплексный успех по метрикам ВК ----------------------------
+
+
+def test_success_score_uses_views_and_all_engagements():
+    base = success_score(1000, 10, 2, 1)
+    more_likes = success_score(1000, 20, 2, 1)
+    more_comments = success_score(1000, 10, 5, 1)
+    more_reposts = success_score(1000, 10, 2, 4)
+    assert base is not None
+    assert more_likes > base and more_comments > base and more_reposts > base
+    assert success_score(None, 10, 2, 1) is None
+    assert success_bucket(0.0, [1.0, 2.0, 3.0]) == 0
+    assert success_bucket(2.5, [1.0, 2.0, 3.0]) == 2
+    assert success_bucket(9.0, [1.0, 2.0, 3.0]) == 3
+
+
+def test_rating_features_include_all_vk_metrics():
+    f = RatingFeatures(
+        views=1000,
+        age_hours=24,
+        has_media=True,
+        text_len=200,
+        likes=15,
+        comments=3,
+        reposts=2,
+    )
+    assert (
+        len(f.grains()) == 8
+    ), "признаки должны включать views/likes/comments/reposts/rate/age/media/len"
+    assert f.engagement() == 15 + 2 * 3 + 3 * 2
+    assert f.engagement_rate() == pytest.approx(f.engagement() / 1001 * 1000)
+
+
+def test_rating_model_round_trip_keeps_cutoffs(tmp_path: Path):
+    net = RatingNet(cutoffs=[0.5, 1.0, 2.0])
+    net.learn(_rating_features(100, 48, True, 300), 2)
+    target = net.save(tmp_path / "rating.json")
+    loaded = RatingNet.load(target)
+    assert loaded is not None
+    assert loaded.cutoffs == [0.5, 1.0, 2.0]
+    assert loaded.weights == net.weights

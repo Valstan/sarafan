@@ -112,6 +112,34 @@ async def test_record_idempotent(db_session):
     assert second["recorded"] == 0 and second["skipped_existing"] == 1
 
 
+@pytest.mark.asyncio
+async def test_record_headless_feeds_zerne_online(db_session, monkeypatch):
+    """Новый вердикт headless сразу уходит в онлайн-обучение ЗЕРНО (после commit)."""
+    from modules.classifier.zerne import hook as zerne_hook
+
+    called = {}
+    monkeypatch.setattr(
+        zerne_hook,
+        "learn_from_verdicts",
+        lambda samples, **kwargs: called.setdefault("samples", list(samples)),
+    )
+    out = await service.record_verdicts(
+        db_session,
+        [
+            ClassifierVerdict(
+                lip="1_10",
+                theme="новости",
+                action="publish",
+                region_code="mi",
+                text="дождь в городе",
+            )
+        ],
+        source="headless",
+    )
+    assert out["recorded"] == 1
+    assert called["samples"] == [("дождь в городе", "publish", "новости")]
+
+
 # ───────── реакции + agree-rate ─────────
 
 

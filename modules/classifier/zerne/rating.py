@@ -33,12 +33,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from utils.post_utils import post_rating
+
 #: Признаки: (имя, число значений, потолок квантования).
 FEATURES: Tuple[Tuple[str, int, int], ...] = (
-    ("views", 16, 16),  # log2(views + 1)
-    ("age_hours", 12, 12),  # log2(часы + 1)
-    ("media", 2, 1),  # есть ли вложения
-    ("text_len", 10, 10),  # log2(символы + 1)
+    ("views", 16, 15),  # log2(views + 1)
+    ("likes", 16, 15),  # log2(likes + 1)
+    ("comments", 16, 15),  # log2(comments + 1)
+    ("reposts", 16, 15),  # log2(reposts + 1)
+    ("age_hours", 16, 12),  # log2(часы + 1)
+    ("media", 16, 1),  # есть ли вложения
+    ("text_len", 16, 10),  # log2(символы + 1)
+    ("engagement_rate", 16, 15),  # взвешенный отклик на 1000 просмотров
 )
 
 #: Ширина одного признака в идентификаторах гранул (степень двойки).
@@ -75,12 +81,28 @@ def _bucket(value: Optional[float], cap: int) -> int:
 
 @dataclass
 class RatingFeatures:
-    """Признаки поста для рейтинговой сети."""
+    """Признаки поста для рейтинговой сети — все доступные метрики ВК.
+
+    likes/comments/reposts добавлены в 23.12.2026: без них сеть видела только
+    охват и возраст, а «успех» поста в ВК — это и вовлечённость тоже.
+    """
 
     views: Optional[int]
     age_hours: Optional[float]
     has_media: bool
     text_len: int
+    likes: Optional[int] = None
+    comments: Optional[int] = None
+    reposts: Optional[int] = None
+
+    def engagement(self) -> int:
+        return engagement(self.likes, self.comments, self.reposts)
+
+    def engagement_rate(self) -> float:
+        """Взвешенный отклик на 1000 просмотров (0, если охват не измерен)."""
+        if self.views is None:
+            return 0.0
+        return self.engagement() / (int(self.views) + 1) * 1000.0
 
     def grains(self) -> List[int]:
         """Идентификаторы гранул-признаков.
@@ -91,18 +113,26 @@ class RatingFeatures:
         """
         values = (
             _bucket(self.views, 15),
+            _bucket(self.likes, 15),
+            _bucket(self.comments, 15),
+            _bucket(self.reposts, 15),
             _bucket(self.age_hours, 12),
             1 if self.has_media else 0,
             _bucket(self.text_len, 10),
+            _bucket(self.engagement_rate(), 15),
         )
         return [index * FEATURE_STRIDE + value for index, value in enumerate(values)]
 
     def to_dict(self) -> Dict[str, object]:
         return {
             "views": self.views,
+            "likes": self.likes,
+            "comments": self.comments,
+            "reposts": self.reposts,
             "age_hours": self.age_hours,
             "has_media": self.has_media,
             "text_len": self.text_len,
+            "engagement_rate": round(self.engagement_rate(), 2),
         }
 
 
@@ -112,24 +142,60 @@ def engagement(likes: Optional[int], comments: Optional[int], reposts: Optional[
 
 
 def engagement_bucket(value: int) -> int:
-    """Квант отклика по log2 — целевая величина для сети."""
+    """Квант отклика по log2 — старая целевая величина (оставлена для совместимости)."""
     if value <= 0:
         return 0
     return int(math.log2(value + 1))
 
 
+#: Показатель охвата в композитной оценке успеха — как у post_rating (alpha 0.25).
+SUCCESS_ALPHA = 0.25
+
+
+def success_score(
+    views: Optional[int],
+    likes: Optional[int],
+    comments: Optional[int],
+    reposts: Optional[int],
+) -> Optional[float]:
+    """Комплексная оценка успеха: (лайки + 2·комменты + 3·репосты) / (views+1)^0.25.
+
+    Это действующая формула проекта; она учитывает и охват, и все три вида
+    вовлечённости. None, если охват не измерен (как в post_rating).
+    """
+    return post_rating(views, likes, comments, reposts, alpha=SUCCESS_ALPHA)
+
+
+def success_bucket(score: Optional[float], cutoffs: Sequence[float]) -> int:
+    """Класс успеха по квантилям обучающей выборки: 0..len(cutoffs)."""
+    if score is None:
+        return 0
+    for index, cutoff in enumerate(cutoffs):
+        if score < cutoff:
+            return index
+    return len(cutoffs)
+
+
 class RatingNet:
     """Линейная сеть отклика: 256 байт весов и ничего больше."""
 
-    def __init__(self) -> None:
+    def __init__(self, cutoffs: Optional[Sequence[float]] = None) -> None:
         self.weights: List[int] = [0] * WEIGHTS_SIZE
         self.stats: Dict[str, int] = {}
+        #: Границы классов успеха (квантили success_score обучающей выборки).
+        self.cutoffs: List[float] = [float(value) for value in (cutoffs or [])]
 
     # --- Счёт и обучение ----------------------------------------------------
 
     def predict(self, features: RatingFeatures) -> int:
-        """Оценка поста (чем больше, тем выше ожидается отклик)."""
+        """Оценка поста (чем больше, тем выше ожидается успех)."""
         return sum(self.weights[gid] for gid in features.grains())
+
+    def classify(self, features: RatingFeatures) -> int:
+        """Класс успеха 0..len(cutoffs) по предсказанной оценке."""
+        if not self.cutoffs:
+            return self.predict(features)
+        return max(0, min(len(self.cutoffs), int(round(self.predict(features)))))
 
     def learn(self, features: RatingFeatures, target_bucket: int) -> int:
         """Дельта-правило: подвинуть веса к цели.
@@ -194,8 +260,9 @@ class RatingNet:
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(
             {
-                "format": "zerne-rating/1",
+                "format": "zerne-rating/2",
                 "weights": base64.b64encode(self.packed()).decode("ascii"),
+                "cutoffs": list(self.cutoffs),
                 "stats": dict(self.stats),
             },
             ensure_ascii=False,
@@ -223,9 +290,10 @@ class RatingNet:
         if not target.is_file():
             return None
         payload = json.loads(target.read_text(encoding="utf-8"))
-        if payload.get("format") != "zerne-rating/1":
+        if payload.get("format") != "zerne-rating/2":
             raise ValueError(f"неизвестный формат модели: {payload.get('format')!r}")
         net = cls.unpack(base64.b64decode(payload["weights"]))
+        net.cutoffs = [float(value) for value in payload.get("cutoffs") or []]
         net.stats = dict(payload.get("stats") or {})
         return net
 

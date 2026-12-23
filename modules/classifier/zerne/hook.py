@@ -26,7 +26,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, Zerne
 from modules.classifier.zerne.store import load_net_safe, save_net
@@ -40,6 +40,7 @@ AGREE_STRENGTH = 1
 #: Кэш открытой модели: путь → (модель, время изменения файла).
 _CACHE: Dict[str, Tuple[Zerne, float]] = {}
 _LOCK = threading.Lock()
+_LEARN_LOCK = threading.Lock()
 
 
 def enabled() -> bool:
@@ -166,3 +167,78 @@ def _counts(text: str):
     from modules.classifier.zerne.grains import grains
 
     return grains(text)
+
+
+def online_enabled() -> bool:
+    """Учиться ли на новых вердиктах большой модели (по умолчанию — да).
+
+    Отдельный выключатель от правок оператора: правки важнее, но если новая
+    модель/поток мешает, онлайн-обучение можно погасить одной переменной.
+    """
+    return os.getenv("ZERNE_ONLINE_LEARN_ENABLED", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+
+
+def learn_from_verdicts(
+    samples: Iterable[Tuple[str, str, str]],
+    *,
+    weight: int = 1,
+    path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Дообучить сеть на пачке новых вердиктов MiniMax/большой модели.
+
+    samples — тройки (text, action, theme). Учимся только тому, что уже
+    является допустимой меткой: действие — из классов головы, тема — только
+    у публикуемых постов. Новую тему добавляем створкой (её затем можно
+    переименовать/отклонить ростком — существующий механизм).
+
+    Почему пачкой. Один вызов на вердикт означал бы save/prune на каждый
+    пост; пачка из 200 вердиктов обрабатывается одним чтением модели, одной
+    обрезкой и одной атомарной записью. Вызывается из record_verdicts
+    после commit — ошибки сети не имеют права влиять на запись вердикта.
+    """
+    if not enabled() or not online_enabled():
+        return None
+    target = Path(path) if path else _model_path()
+    with _LEARN_LOCK:
+        net = load_cached(target)
+        if net is None:
+            return None
+        seen = 0
+        changed = 0
+        try:
+            action_head = net.heads[HEAD_ACTION]
+            theme_head = net.heads[HEAD_THEME]
+            for text, action, theme in samples:
+                body = (text or "").strip()
+                if not body or not action:
+                    continue
+                counts = _counts(body)
+                if action in action_head.classes:
+                    changed += action_head.observe(
+                        action_head.classes.index(action), counts, weight=weight
+                    )
+                if action == "publish" and theme and theme != "мусор":
+                    if theme not in theme_head.classes:
+                        net.add_class(HEAD_THEME, theme)
+                    changed += theme_head.observe(
+                        theme_head.classes.index(theme), counts, weight=weight
+                    )
+                seen += 1
+            if not seen:
+                return None
+            net.stats["learns"] = net.stats.get("learns", 0) + seen
+            net.prune()
+            save_net(net, target)
+            forget_cache(target)
+            return {"learned": seen, "changed": changed, "weight": weight}
+        except Exception as exc:  # noqa: BLE001 — фон не имеет права ронять запись
+            logger.warning(
+                "ЗЕРНО: онлайн-обучение на вердиктах не удалось: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return None
