@@ -232,7 +232,7 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
     if not calibration_posts:
         calibration_posts = fit_posts
 
-    net = Zerne()
+    net = Zerne(margin=args.margin)
     action_classes = sorted({p.action for p in train_posts})
     for name in action_classes:
         net.add_class(HEAD_ACTION, name)
@@ -297,6 +297,7 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "action_classes": action_classes,
         },
         "train_seconds": round(train_seconds, 2),
+        "margin": net.margin,
         "action": action_report,
         "theme": theme_report,
         "thresholds": {
@@ -378,6 +379,12 @@ async def handle_sprouts(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="обучение микросети сортировки постов (ЗЕРНО)")
     ap.add_argument("--limit", type=int, default=30000, help="сколько вердиктов взять")
+    ap.add_argument(
+        "--margin",
+        type=float,
+        default=6.0,
+        help="минимальный запас между створками сверх откалиброванных порогов",
+    )
     ap.add_argument("--holdout-days", type=int, default=7, help="окно проверки в днях")
     ap.add_argument(
         "--decay-factor",

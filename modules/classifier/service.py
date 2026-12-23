@@ -309,6 +309,7 @@ async def record_verdicts(
     unknown_themes: Dict[str, int] = {}
 
     recorded = skipped_existing = skipped_missing = 0
+    learn_samples = []
     # Вердикты, у которых движок положил действие в поле темы. Считаем отдельно:
     # INFO про «темы вне канона» их не покажет — тема уже обнулена, — и молчание
     # тут означало бы, что поток теряет тематизацию, а мы об этом не знаем.
@@ -346,6 +347,16 @@ async def record_verdicts(
         )
         already.add(v.lip)
         recorded += 1
+        if source == "headless":
+            text_snapshot = (v.text or snap.get("text") or "").strip()
+            if text_snapshot:
+                learn_samples.append(
+                    (
+                        text_snapshot,
+                        str(verdict_json.get("action") or ""),
+                        str(verdict_json.get("theme") or ""),
+                    )
+                )
 
     if action_in_theme:
         logger.warning(
@@ -364,6 +375,19 @@ async def record_verdicts(
         )
 
     await session.commit()
+    if learn_samples:
+        try:
+            import asyncio
+
+            from modules.classifier.zerne import hook as zerne_hook
+
+            await asyncio.to_thread(zerne_hook.learn_from_verdicts, learn_samples)
+        except Exception as exc:  # noqa: BLE001 — сеть не имеет права ронять запись
+            logger.warning(
+                "ЗЕРНО: онлайн-обучение на новых вердиктах не отработало: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
     logger.info(
         "classifier: recorded=%s skipped_existing=%s skipped_missing=%s source=%s",
         recorded,
