@@ -120,6 +120,12 @@ def load_cached(path: Optional[Path] = None) -> Optional[Zerne]:
             return cached[0]
     net = load_net_safe(target)
     if net is None:
+        # Модель может быть линейной (формат zerne-linear/1): её loader
+        # возвращает None, если файл не его формата, поэтому пробуем вторым.
+        from modules.classifier.zerne.linear import LinearZerne
+
+        net = LinearZerne.load(target)
+    if net is None:
         return None
     with _LOCK:
         _CACHE[key] = (net, mtime)
@@ -182,7 +188,7 @@ def learn_from_reaction(
                     head = net.heads[HEAD_ACTION]
                     if label and label in head.classes:
                         changed = head.observe(
-                            head.classes.index(label), _counts(text), weight=strength
+                            head.classes.index(label), _counts_for(net, text), weight=strength
                         )
                 elif verdict_type == "theme":
                     label = _label_from(operator_value) or _label_from(ai_value)
@@ -191,7 +197,7 @@ def learn_from_reaction(
                         if label not in head.classes:
                             net.add_class(HEAD_THEME, label)
                         changed = head.observe(
-                            head.classes.index(label), _counts(text), weight=strength
+                            head.classes.index(label), _counts_for(net, text), weight=strength
                         )
             except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
                 logger.warning(
@@ -204,7 +210,7 @@ def learn_from_reaction(
             # Иначе подъём считался бы по усечённому корпусу и модель на диске
             # разошлась бы с замером.
             net.prune()
-            save_net(net, target)
+            _save_model(net, target)
             forget_cache(target)
     except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
         logger.warning("ЗЕРНО: модель не сохранена: %s: %s", type(exc).__name__, exc)
@@ -212,11 +218,22 @@ def learn_from_reaction(
     return {"verdict_type": verdict_type, "changed": changed, "strength": strength}
 
 
-def _counts(text: str):
-    """Гранулы поста (импорт внутри — чтобы не тянуть модуль при импорте хука)."""
+def _counts_for(net, text: str):
+    """Признаки поста в формате конкретной модели (счётчики или корзины)."""
+    if hasattr(net, "feature_counts"):
+        return net.feature_counts(text)
     from modules.classifier.zerne.grains import grains
 
     return grains(text)
+
+
+def _save_model(net, target: Path) -> None:
+    """Атомарно сохранить модель любого поддерживаемого формата."""
+    saver = getattr(net, "save", None)
+    if saver is not None:
+        saver(target)
+    else:
+        save_net(net, target)
 
 
 def online_enabled() -> bool:
@@ -269,7 +286,7 @@ def learn_from_verdicts(
                     body = (text or "").strip()
                     if not body or not action:
                         continue
-                    counts = _counts(body)
+                    counts = _counts_for(net, body)
                     learned_here = False
                     if action in action_head.classes:
                         changed += action_head.observe(
@@ -296,7 +313,7 @@ def learn_from_verdicts(
                 net.stats["learns"] = net.stats.get("learns", 0) + seen
                 net.stats["online_learns"] = net.stats.get("online_learns", 0) + seen
                 net.prune()
-                save_net(net, target)
+                _save_model(net, target)
                 forget_cache(target)
                 return {
                     "learned": seen,

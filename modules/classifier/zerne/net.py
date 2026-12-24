@@ -322,9 +322,13 @@ class Head:
         out: List[float] = []
         for index, table in enumerate(self.counts):
             evidence: List[Tuple[float, int]] = []
-            for gid, own in table.items():
-                post_count = grain_counts.get(gid)
-                if not post_count:
+            # Идём по признакам ПОСТА, а не по всем свидетелям створки: при
+            # 2048+ свидетелях обход таблицы на каждый пост — это десятки
+            # тысяч лишних обращений, а на 16k свидетелей замер 24.12 стал
+            # занимать десятки минут на holdout. Пост приносит 1–3 тыс.
+            # гранул, и столько же обращений к словарю створки.
+            for gid, post_count in grain_counts.items():
+                if gid not in table:
                     continue
                 lift = self.lift(index, gid)
                 if lift <= 0:
