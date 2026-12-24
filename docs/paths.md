@@ -14,9 +14,11 @@
 - **Локальный стенд (Windows):** `infra/windows/` (замена systemd-юнитов)
 - **Микросеть сортировки постов:** `modules/classifier/zerne/` (символьные
   признаки трёх слоёв, счётчики, нормированный подъём, пороги, ростки) + `scripts/zerne_train.py`,
-  `scripts/zerne_rating_train.py` — живёт в тени, публикацией не управляет
+  `scripts/zerne_rating_train.py` — счётчиковая и линейная (перцептрон) модель,
+  живёт в тени, публикацией не управляет
   ([ADR-0031](adr/0031-zerne-mikroset-sortirovki-postov.md),
-  [ADR-0032](adr/0032-zerne-peresborka-normirovannyy-podyom.md))
+  [ADR-0032](adr/0032-zerne-peresborka-normirovannyy-podyom.md),
+  [ADR-0033](adr/0033-zerne-lineynaya-mikroset-plato-kachestva.md))
 
 ## 2) Потоки данных (основные)
 

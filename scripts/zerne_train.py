@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import random
 import sys
 import time
 from datetime import datetime, timezone
@@ -56,6 +57,7 @@ from modules.classifier.zerne.grains import (  # noqa: E402
     document_frequency,
     normalize,
 )
+from modules.classifier.zerne.linear import LinearZerne  # noqa: E402
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, UNKNOWN, Zerne  # noqa: E402
 from modules.classifier.zerne.store import default_path, save_net  # noqa: E402
 from modules.prod_env import load_env_files  # noqa: E402
@@ -232,7 +234,12 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
     if not calibration_posts:
         calibration_posts = fit_posts
 
-    net = Zerne(margin=args.margin)
+    is_linear = bool(args.linear)
+    net = (
+        LinearZerne(buckets=args.buckets, margin=args.margin)
+        if is_linear
+        else Zerne(margin=args.margin)
+    )
     action_classes = sorted({p.action for p in train_posts})
     for name in action_classes:
         net.add_class(HEAD_ACTION, name)
@@ -241,30 +248,42 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
         net.add_class(HEAD_THEME, name)
 
     started = time.perf_counter()
-    # Таблица частот нужна ДО обучения: «редкие гранулы» — это и есть
-    # характерные, и без таблицы отпечатки ростков вырождаются в шум.
-    net.df = document_frequency(
-        [post.text for post in train_posts],
-        sample_every=args.df_sample_every,
-    )
-    for index, post in enumerate(fit_posts):
-        net.learn_text(post.text, post.action, post.theme)
-        if index % args.soft_prune_every == 0:
-            # Мягкая обрезка: таблицы не растут без предела, но фон не
-            # пересобирается — иначе подъёмы считались бы по сужающемуся кругу
-            # гранул и сеть училась бы на собственном эхе (проверено: с
-            # пересборкой фона створка «удалить» перестала выигрывать вовсе).
-            # Резать надо редко: сортировка таблицы на каждом посте — это
-            # часы вместо минут.
-            net.prune(args.soft_witnesses, min_lift=0.0, rebuild=False)
+    if is_linear:
+        # Перцептрон: несколько эпох с перемешиванием; каждая ошибка двигает
+        # веса двух классов (истинного и предсказанного).
+        rng = random.Random(42)
+        for epoch in range(max(1, args.epochs)):
+            shuffled = list(fit_posts)
+            rng.shuffle(shuffled)
+            for post in shuffled:
+                net.learn_text(post.text, post.action, post.theme)
+            print(f"linear epoch {epoch + 1}/{args.epochs}", flush=True)
+    else:
+        # Таблица частот нужна ДО обучения: «редкие гранулы» — это и есть
+        # характерные, и без таблицы отпечатки ростков вырождаются в шум.
+        net.df = document_frequency(
+            [post.text for post in train_posts],
+            sample_every=args.df_sample_every,
+        )
+        for index, post in enumerate(fit_posts):
+            net.learn_text(post.text, post.action, post.theme)
+            if index % args.soft_prune_every == 0:
+                # Мягкая обрезка: таблицы не растут без предела, но фон не
+                # пересобирается — иначе подъёмы считались бы по сужающемуся кругу
+                # гранул и сеть училась бы на собственном эхе (проверено: с
+                # пересборкой фона створка «удалить» перестала выигрывать вовсе).
+                # Резать надо редко: сортировка таблицы на каждом посте — это
+                # часы вместо минут.
+                net.prune(args.soft_witnesses, min_lift=0.0, rebuild=False)
     train_seconds = time.perf_counter() - started
 
-    if args.decay_factor > 1:
+    if not is_linear and args.decay_factor > 1:
         net.decay(args.decay_factor)
 
     # Обрезка прототипов — до калибровки и оценки: оценивать надо ту модель,
     # которая поедет в бой, а не ту, что была до обрезки.
-    net.prune(args.witnesses)
+    if not is_linear:
+        net.prune(args.witnesses)
 
     # Пороги подбираются на отдельной выборке (хвост обучающего периода):
     # подбирать их на обучающих постах — значит заранее знать ответ.
@@ -280,9 +299,10 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
     )
 
     # Ростки: посты, которых сеть не узнала, и у которых одинаковый отпечаток.
-    for post in fit_posts:
-        if post.action == "publish" and post.theme:
-            net.observe_unclaimed(post.text, example=post.lip)
+    if not is_linear:
+        for post in fit_posts:
+            if post.action == "publish" and post.theme:
+                net.observe_unclaimed(post.text, example=post.lip)
 
     action_report = evaluate_action(net, holdout_posts)
     theme_report = evaluate_theme(net, holdout_posts)
@@ -290,7 +310,10 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
 
     model_path: Optional[Path] = None
     if not args.no_save:
-        model_path = save_net(net, Path(args.model) if args.model else None)
+        if is_linear:
+            model_path = net.save(Path(args.model) if args.model else None)
+        else:
+            model_path = save_net(net, Path(args.model) if args.model else None)
 
     report: Dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -314,25 +337,18 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             head_name: {name: round(value, 3) for name, value in zip(head.classes, head.thresholds)}
             for head_name, head in net.heads.items()
         },
-        # Сколько свидетелей у каждой створки: створка, оставшаяся без
-        # свидетелей, молча выпала бы из сети — а это выпадение целого класса
-        # («hold» на 9 постах в корпусе), и его надо видеть в отчёте.
-        "witnesses_by_class": {
-            head_name: {name: len(table) for name, table in zip(head.classes, head.counts)}
-            for head_name, head in net.heads.items()
-        },
-        "classes_without_witnesses": [
-            f"{head_name}:{name}"
-            for head_name, head in net.heads.items()
-            for name, table in zip(head.classes, head.counts)
-            if not table
-        ],
+        "model_kind": "linear" if is_linear else "counts",
         "model": {
             "path": str(model_path) if model_path else "",
-            "bytes": model_path.stat().st_size if model_path else net.packed_size(),
-            "grains": net.grain_count(),
-            "witnesses": net.witness_count(),
-            "sprouts_pending": len(net.pending_sprouts()),
+            "bytes": (
+                model_path.stat().st_size
+                if model_path
+                else (net.packed_size() if not is_linear else 0)
+            ),
+            "buckets": getattr(net, "buckets", 0),
+            "grains": 0 if is_linear else net.grain_count(),
+            "witnesses": 0 if is_linear else net.witness_count(),
+            "sprouts_pending": 0 if is_linear else len(net.pending_sprouts()),
         },
         "collisions": collisions,
     }
@@ -349,10 +365,20 @@ async def handle_sprouts(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     """
     if not (args.list_sprouts or args.accept_sprout or args.reject_sprout):
         return None
-    from modules.classifier.zerne.store import load_net
+    from modules.classifier.zerne.linear import LinearZerne
+    from modules.classifier.zerne.store import ZerneStoreError, load_net
 
     target = Path(args.model) if args.model else default_path()
-    net = load_net(target)
+    try:
+        net = load_net(target)
+    except ZerneStoreError:
+        net = None
+    if net is None and LinearZerne.load(target) is not None:
+        raise SystemExit(
+            "ЗЕРНО: модель линейная — ростки она не ведёт. "
+            "Переобучите счётчиковую модель без --linear или смотрите --list-sprouts "
+            "на счётчиковой модели."
+        )
     if net is None:
         raise SystemExit(
             f"ЗЕРНО: модель не найдена ({target}). Сначала обучите сеть "
@@ -444,6 +470,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="брать каждый N-й пост для таблицы частот гранул",
     )
     ap.add_argument("--model", default="", help="куда писать модель (по умолчанию — путь пакета)")
+    ap.add_argument(
+        "--linear",
+        action="store_true",
+        help="обучить линейную модель (перцептрон по хешированным корзинам) вместо счётчиков",
+    )
+    ap.add_argument(
+        "--buckets",
+        type=int,
+        default=1 << 20,
+        help="сколько корзин у линейной модели (степень двойки)",
+    )
+    ap.add_argument(
+        "--epochs",
+        type=int,
+        default=2,
+        help="эпох обучения линейной модели",
+    )
     ap.add_argument("--env-file", default=str(_ROOT / "config" / "local-stand.env"))
     ap.add_argument("--report", default="", help="куда писать отчёт в JSON")
     ap.add_argument("--operator-only", action="store_true", help="только правки оператора")

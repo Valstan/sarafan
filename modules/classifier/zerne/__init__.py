@@ -19,6 +19,7 @@
 ничего сама — она либо предлагает сортировку, либо говорит «не знаю».
 """
 
+from modules.classifier.zerne.linear import LinearZerne
 from modules.classifier.zerne.net import (
     HEAD_ACTION,
     HEAD_THEME,
@@ -48,6 +49,7 @@ __all__ = [
     "UNKNOWN",
     "Decision",
     "Head",
+    "LinearZerne",
     "Sprout",
     "Zerne",
     "ZerneStoreError",

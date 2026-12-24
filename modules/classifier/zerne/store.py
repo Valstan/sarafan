@@ -32,10 +32,10 @@ from typing import Any, Dict, Optional
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, Head, Sprout, Zerne
 
 #: Версия формата: при изменении структуры — новая цифра.
-#: zerne/2 (23.12.2026) добавил размер класса в документах: без него
-#: нормированный подъём не отличить от старого сырого, а старую модель
-#: нельзя молча читать «как будто новая» — порядок полей и смысл другие.
-FORMAT = "zerne/2"
+#: zerne/2 (23.12.2026) добавил размер класса в документах; zerne/3
+#: (24.12.2026) — число свидетелей створки в uint32 (модель растёт до
+#: десятков тысяч свидетелей на створку, uint16 уже не влезает).
+FORMAT = "zerne/3"
 
 #: Куда сеть кладётся по умолчанию. Каталог ``classifier_run/`` уже в
 #: ``.gitignore`` — это рабочие файлы прогонов, и модель туда по делу.
@@ -66,7 +66,7 @@ def _pack_head(head: Head) -> bytes:
     """Упаковать голову: классы, пороги и счётчики свидетелей.
 
     Формат блоба: ``uint16`` число классов, по ``float32`` порог на класс,
-    по ``uint32`` размер класса в документах, затем по ``uint16`` число
+    по ``uint32`` размер класса в документах, затем по ``uint32`` число
     свидетелей класса и пары ``uint32`` гранула + ``uint16`` счётчик,
     в конце — полный фон (``uint32`` число гранул, пары ``uint32`` гранула +
     ``uint16`` счётчик).
@@ -78,7 +78,7 @@ def _pack_head(head: Head) -> bytes:
     for size in head.sizes:
         out += struct.pack("<I", max(0, min(0xFFFFFFFF, int(size))))
     for table in head.counts:
-        out += struct.pack("<H", len(table))
+        out += struct.pack("<I", len(table))
         for gid in sorted(table):
             out += struct.pack("<IH", gid, min(65535, table[gid]))
     # Фон храним явно: он — счёт гранулы по ВСЕМУ корпусу, включая гранулы,
@@ -110,8 +110,8 @@ def _unpack_head(name: str, blob: bytes) -> Head:
         head.sizes.append(size)
     head.counts = []
     for _ in range(n_classes):
-        (n_entries,) = struct.unpack_from("<H", blob, offset)
-        offset += 2
+        (n_entries,) = struct.unpack_from("<I", blob, offset)
+        offset += 4
         table: Dict[int, int] = {}
         for _ in range(n_entries):
             gid, count = struct.unpack_from("<IH", blob, offset)

@@ -579,7 +579,7 @@ def test_model_file_is_readable_json_with_base64_blobs(tmp_path: Path):
     net.learn_text(PUBLISH_TEXT, "publish", "новости")
     target = save_net(net, tmp_path / "model.zrn")
     payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["format"] == "zerne/2"
+    assert payload["format"] == "zerne/3"
     assert "blob" in payload["heads"][HEAD_ACTION]
 
 
@@ -620,6 +620,44 @@ def test_online_hook_does_not_create_unknown_theme(tmp_path: Path, monkeypatch):
     loaded = load_net(target)
     assert "novost" not in loaded.heads[HEAD_THEME].classes
     assert loaded.stats.get("online_learns") == 1
+
+
+def test_linear_model_learns_and_round_trips(tmp_path: Path):
+    from modules.classifier.zerne.linear import LinearZerne
+
+    net = LinearZerne(buckets=8192)
+    net.add_class(HEAD_ACTION, "publish")
+    net.add_class(HEAD_ACTION, "delete")
+    net.add_class(HEAD_THEME, "новости")
+    net.add_class(HEAD_THEME, "объявления")
+    for _ in range(20):
+        net.learn_text(PUBLISH_TEXT, "publish", "новости")
+        net.learn_text(DELETE_TEXT, "delete", "")
+    assert net.decide(PUBLISH_TEXT).action == "publish"
+    target = net.save(tmp_path / "linear.zrn")
+    loaded = LinearZerne.load(target)
+    assert loaded is not None
+    assert loaded.heads[HEAD_ACTION].classes == net.heads[HEAD_ACTION].classes
+    assert loaded.decide(PUBLISH_TEXT).action == "publish"
+
+
+def test_hook_learns_linear_model(tmp_path: Path, monkeypatch):
+    from modules.classifier.zerne.linear import LinearZerne
+
+    monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "1")
+    net = LinearZerne(buckets=8192)
+    net.add_class(HEAD_ACTION, "publish")
+    net.add_class(HEAD_ACTION, "delete")
+    net.add_class(HEAD_THEME, "новости")
+    target = net.save(tmp_path / "linear.zrn")
+    report = learn_from_verdicts(
+        [(DELETE_TEXT, "delete", ""), (PUBLISH_TEXT, "publish", "новости")],
+        path=target,
+    )
+    assert report is not None and report["learned"] == 2
+    loaded = LinearZerne.load(target)
+    assert loaded is not None
+    assert loaded.stats.get("online_learns") == 2
 
 
 # --- Рейтинг: комплексный успех по метрикам ВК ----------------------------
