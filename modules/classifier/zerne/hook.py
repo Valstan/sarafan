@@ -126,7 +126,7 @@ def load_cached(path: Optional[Path] = None) -> Optional[Zerne]:
 
         net = LinearZerne.load(target)
     if net is None:
-        # И третий формат — Зерно-СортПост (zernosp/1): softmax + контекст.
+        # И третий формат — Зерно-СортПост (zernosp/1): логистика + контекст.
         from modules.classifier.zerne.sortpost import ZernoSP
 
         net = ZernoSP.load(target)

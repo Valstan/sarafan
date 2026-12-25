@@ -559,18 +559,20 @@ class LinearHead:
         """Один шаг онлайн-дообучения (целые веса, без L2)."""
         if not self.classes or not 0 <= class_index < len(self.classes):
             return 0
+        if not self.quantized and any(scale != 1.0 for scale in self.scales):
+            self.materialize_scales()
         scores = self.scores(features)
         errors = self._errors(scores, class_index)
         for index in range(len(self.classes)):
             error = errors[index]
             if abs(error) < 1e-7:
                 continue
-            delta = learning_rate * error * weight * WEIGHT_SCALE
-            if abs(delta) < 0.5:
-                continue
-            step = int(round(delta))
             weights = self.weights[index]
             if self.quantized:
+                delta = learning_rate * error * weight * WEIGHT_SCALE
+                if abs(delta) < 0.5:
+                    continue
+                step = int(round(delta))
                 for bucket, value in features.items():
                     change = int(round(step * value))
                     new_value = weights[bucket] - change
@@ -579,10 +581,12 @@ class LinearHead:
                     elif new_value < -WEIGHT_LIMIT:
                         new_value = -WEIGHT_LIMIT
                     weights[bucket] = new_value
+                self.biases[index] -= learning_rate * error * weight
             else:
+                delta = learning_rate * error * weight
                 for bucket, value in features.items():
-                    weights[bucket] = weights[bucket] - step * value
-            self.biases[index] -= learning_rate * error * weight
+                    weights[bucket] = weights[bucket] - delta * value
+                self.biases[index] -= delta
         return len(features)
 
     def quantize(self) -> None:

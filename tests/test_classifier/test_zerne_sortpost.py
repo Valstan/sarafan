@@ -89,6 +89,18 @@ def test_add_theme_learns_new_class(net: ZernoSP):
     assert net.decide(text, CONTEXT_MI).theme == "культура"
 
 
+def test_online_observe_on_float_model_uses_small_step(net: ZernoSP):
+    """Онлайн-шаг на float-весах не должен масштабироваться на 1000 (int16)."""
+    head = net.heads[HEAD_ACTION]
+    features = net.feature_counts(PUBLISH_TEXT, CONTEXT_MI)
+    bucket = next(iter(features))
+    index = head.classes.index("publish")
+    before = head.weights[index][bucket]
+    head.observe(index, features, weight=1.0)
+    after = head.weights[index][bucket]
+    assert abs(after - before) < 10.0
+
+
 def test_hook_learns_sortpost_with_context(net: ZernoSP, tmp_path: Path, monkeypatch):
     from modules.classifier.zerne.hook import learn_from_verdicts
 
