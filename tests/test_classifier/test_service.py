@@ -137,7 +137,9 @@ async def test_record_headless_feeds_zerne_online(db_session, monkeypatch):
         source="headless",
     )
     assert out["recorded"] == 1
-    assert called["samples"] == [("дождь в городе", "publish", "новости")]
+    assert called["samples"] == [
+        ("дождь в городе", "publish", "новости", {"region": "mi", "lip": "1_10"})
+    ]
 
 
 # ───────── реакции + agree-rate ─────────

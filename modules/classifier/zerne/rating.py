@@ -298,6 +298,10 @@ class RatingNet:
         return net
 
 
+#: Имя семейства ЗЕРНО для рейтинговой сети: Зерно-Рейтинг (ZernoR).
+ZernoR = RatingNet
+
+
 def default_path() -> Path:
     """Путь к рейтинговой модели."""
     env = os.getenv("ZERNE_RATING_PATH")

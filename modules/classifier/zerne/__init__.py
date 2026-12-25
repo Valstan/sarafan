@@ -9,9 +9,12 @@
 * ``grains`` — признаки: символьные n-граммы трёх слоёв (буквы, форма, слова).
 * ``net`` — сама сеть: створки, целые счётчики, нормированный подъём,
   протокол «перевес», затухание, ростки (предложения новых тем).
+* ``linear`` — линейная ЗЕРНО (перцептрон по хешированным корзинам).
+* ``sortpost`` — ЗЕРНО-СортПост (ZernoSP): логистика над словами и контекстом
+  (OvR по умолчанию), переучиваемая голова темы (семейство ЗЕРНО, префикс SP).
 * ``store`` — хранение: один файл, атомарная запись.
 * ``corpus`` — размеченные посты из боевой базы и разделение по времени.
-* ``rating`` — вторая, ультракомпактная сеть: сортировка по отклику.
+* ``rating`` — ЗЕРНО-Рейтинг (ZernoR): вторая, ультракомпактная сеть.
 * ``hook`` — самообучение на правках оператора и вердиктах большой модели.
 
 **Границы.** Сеть видит только текст. Правила, зависящие от района донора,
@@ -29,6 +32,8 @@ from modules.classifier.zerne.net import (
     Sprout,
     Zerne,
 )
+from modules.classifier.zerne.rating import ZernoR
+from modules.classifier.zerne.sortpost import ZernoSP
 from modules.classifier.zerne.store import (
     ZerneStoreError,
     default_path,
@@ -52,6 +57,8 @@ __all__ = [
     "LinearZerne",
     "Sprout",
     "Zerne",
+    "ZernoR",
+    "ZernoSP",
     "ZerneStoreError",
     "default_path",
     "load_net",

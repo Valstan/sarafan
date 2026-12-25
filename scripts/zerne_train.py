@@ -28,6 +28,7 @@ import argparse
 import asyncio
 import json
 import random
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -45,6 +46,8 @@ from modules.classifier.zerne.corpus import (  # noqa: E402
     action_head_samples,
     fetch_canonical_themes,
     fetch_labeled,
+    fetch_owner_metadata,
+    fetch_region_metadata,
     split_by_time,
     split_calibration,
     theme_head_samples,
@@ -59,8 +62,61 @@ from modules.classifier.zerne.grains import (  # noqa: E402
 )
 from modules.classifier.zerne.linear import LinearZerne  # noqa: E402
 from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, UNKNOWN, Zerne  # noqa: E402
+from modules.classifier.zerne.sortpost import ZernoSP  # noqa: E402
 from modules.classifier.zerne.store import default_path, save_net  # noqa: E402
 from modules.prod_env import load_env_files  # noqa: E402
+
+
+def post_context(post: LabeledPost) -> Dict[str, Any]:
+    """Контекст поста для ZernoSP: район, владелец и признаки дубля."""
+    context: Dict[str, Any] = {
+        "region": post.region_code or "",
+        "owner": post.lip.split("_")[0] if post.lip else "",
+        "lip": post.lip,
+    }
+    context.update(post.context)
+    return context
+
+
+def decide_post(net: Any, post: LabeledPost):
+    """Решение модели по посту; старые модели контекст не понимают."""
+    if isinstance(net, ZernoSP):
+        return net.decide(post.text, post_context(post))
+    return net.decide(post.text)
+
+
+def attach_duplicate_context(posts: Sequence[LabeledPost]) -> None:
+    """Проставить контекст «этот текст уже был» по хронологии корпуса.
+
+    Модель видит только пост, а большая модель ставит ``delete`` повтору,
+    оригинал которого уже был в потоке. Признак считается по прошлым постам,
+    поэтому на проверке утечки из будущего нет.
+    """
+    ordered = sorted(posts, key=lambda p: p.created_at or datetime.min)
+    seen_region: Dict[tuple, int] = {}
+    seen_global: Dict[str, int] = {}
+    seen_prefix: Dict[tuple, int] = {}
+    last_seen: Dict[tuple, datetime] = {}
+    for post in ordered:
+        key = re.sub(r"\s+", " ", (post.text or "").lower()).strip()
+        region = post.region_code or ""
+        prefix = key[:100]
+        age = -1.0
+        if (region, key) in last_seen and post.created_at and last_seen[(region, key)]:
+            age = round((post.created_at - last_seen[(region, key)]).total_seconds() / 3600, 1)
+        post.context.update(
+            {
+                "dup_region": 1 if (region, key) in seen_region else 0,
+                "dup_global": 1 if key in seen_global else 0,
+                "dup_prefix": 1 if (region, prefix) in seen_prefix else 0,
+                "dup_age_h": age,
+            }
+        )
+        seen_region[(region, key)] = seen_region.get((region, key), 0) + 1
+        seen_global[key] = seen_global.get(key, 0) + 1
+        seen_prefix[(region, prefix)] = seen_prefix.get((region, prefix), 0) + 1
+        if post.created_at:
+            last_seen[(region, key)] = post.created_at
 
 
 def measure_collisions(texts: Sequence[str], *, sample: int = 1000) -> Dict[str, Any]:
@@ -130,7 +186,7 @@ def evaluate_action(net: Zerne, posts: Sequence[LabeledPost]) -> Dict[str, Any]:
     started = time.perf_counter()
     for post in posts:
         total += 1
-        decision = net.decide(post.text)
+        decision = decide_post(net, post)
         true_action = post.action
         predicted = decision.action
         bucket = confusion.setdefault(true_action, {})
@@ -171,7 +227,7 @@ def evaluate_theme(net: Zerne, posts: Sequence[LabeledPost]) -> Dict[str, Any]:
         if post.action != "publish" or not post.theme or post.theme == "мусор":
             continue
         total += 1
-        decision = net.decide(post.text)
+        decision = decide_post(net, post)
         if decision.action != "publish":
             wrong_action += 1
             continue
@@ -205,17 +261,22 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
 
     async with AsyncSessionLocal() as session:
         themes = await fetch_canonical_themes(session)
+        if args.themes:
+            themes = {name.strip() for name in args.themes.split(",") if name.strip()}
         posts = await fetch_labeled(
             session,
             limit=args.limit,
             themes=themes or None,
             operator_only=args.operator_only,
         )
+        owner_meta = await fetch_owner_metadata(session)
+        region_meta = await fetch_region_metadata(session)
     if not posts:
         raise SystemExit(
             "ЗЕРНО: корпус пуст — обучать не на чем. "
             "Проверь DATABASE_URL и --limit (в базе должны быть вердикты с текстом)."
         )
+    attach_duplicate_context(posts)
     train_posts, holdout_posts = split_by_time(posts, holdout_days=args.holdout_days)
     if not train_posts:
         raise SystemExit(
@@ -226,38 +287,76 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "ЗЕРНО: проверочная выборка пуста — не на чем мерить. "
             "Уменьши --holdout-days (по умолчанию 7) или увеличь --limit."
         )
-    # Третье разрезание: пороги подбираются на постах, которых сеть не видела
-    # при обучении, но которые старше проверки.
-    fit_posts, calibration_posts = split_calibration(
-        train_posts, fraction=args.calibration_fraction
-    )
-    if not calibration_posts:
-        calibration_posts = fit_posts
-
-    is_linear = bool(args.linear)
-    net = (
-        LinearZerne(buckets=args.buckets, margin=args.margin)
-        if is_linear
-        else Zerne(margin=args.margin)
-    )
+    is_sortpost = bool(args.sortpost)
+    is_linear = bool(args.linear) and not is_sortpost
+    epochs = args.epochs if args.epochs else (3 if is_sortpost else 2)
+    if is_sortpost:
+        # ZernoSP решает каждый пост и не использует порог-запас: калибровочная
+        # выборка ему не нужна, поэтому на обучение идёт весь train_posts.
+        fit_posts = list(train_posts)
+        calibration_posts = []
+    else:
+        # Третье разрезание: пороги подбираются на постах, которых сеть не видела
+        # при обучении, но которые старше проверки.
+        fit_posts, calibration_posts = split_calibration(
+            train_posts, fraction=args.calibration_fraction
+        )
+        if not calibration_posts:
+            calibration_posts = fit_posts
+    if is_sortpost:
+        buckets = args.buckets or (1 << 21)
+        net = ZernoSP(
+            buckets=buckets,
+            margin=args.margin,
+            owners=owner_meta,
+            regions=region_meta,
+            loss=args.loss,
+        )
+    elif is_linear:
+        net = LinearZerne(buckets=args.buckets or (1 << 20), margin=args.margin)
+    else:
+        net = Zerne(margin=args.margin)
     action_classes = sorted({p.action for p in train_posts})
     for name in action_classes:
         net.add_class(HEAD_ACTION, name)
     theme_classes = sorted({p.theme for p in train_posts if p.action == "publish" and p.theme})
+    if is_sortpost:
+        theme_classes = sorted(set(theme_classes) | set(themes or ()))
     for name in theme_classes:
         net.add_class(HEAD_THEME, name)
 
     started = time.perf_counter()
-    if is_linear:
+    if is_sortpost:
+        # Softmax-SGD по кросс-энтропии: несколько эпох с перемешиванием;
+        # темп обучения — расписание 1/(alpha*(t+t0)), как у SGDClassifier.
+        rng = random.Random(42)
+        for epoch in range(max(1, epochs)):
+            shuffled = list(fit_posts)
+            rng.shuffle(shuffled)
+            for index, post in enumerate(shuffled):
+                net.train_example(
+                    post.text,
+                    post.action,
+                    post.theme,
+                    context=post_context(post),
+                    alpha=args.alpha,
+                )
+                if index and index % 20000 == 0:
+                    print(
+                        f"sortpost epoch {epoch + 1}/{epochs} {index}/{len(shuffled)}",
+                        flush=True,
+                    )
+            print(f"sortpost epoch {epoch + 1}/{epochs} done", flush=True)
+    elif is_linear:
         # Перцептрон: несколько эпох с перемешиванием; каждая ошибка двигает
         # веса двух классов (истинного и предсказанного).
         rng = random.Random(42)
-        for epoch in range(max(1, args.epochs)):
+        for epoch in range(max(1, epochs)):
             shuffled = list(fit_posts)
             rng.shuffle(shuffled)
             for post in shuffled:
                 net.learn_text(post.text, post.action, post.theme)
-            print(f"linear epoch {epoch + 1}/{args.epochs}", flush=True)
+            print(f"linear epoch {epoch + 1}/{epochs}", flush=True)
     else:
         # Таблица частот нужна ДО обучения: «редкие гранулы» — это и есть
         # характерные, и без таблицы отпечатки ростков вырождаются в шум.
@@ -276,41 +375,47 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
                 # часы вместо минут.
                 net.prune(args.soft_witnesses, min_lift=0.0, rebuild=False)
     train_seconds = time.perf_counter() - started
+    is_counts = not is_linear and not is_sortpost
 
-    if not is_linear and args.decay_factor > 1:
+    if is_counts and args.decay_factor > 1:
         net.decay(args.decay_factor)
 
     # Обрезка прототипов — до калибровки и оценки: оценивать надо ту модель,
     # которая поедет в бой, а не ту, что была до обрезки.
-    if not is_linear:
+    if is_counts:
         net.prune(args.witnesses)
 
     # Пороги подбираются на отдельной выборке (хвост обучающего периода):
     # подбирать их на обучающих постах — значит заранее знать ответ.
-    net.calibrate(
-        action_head_samples(calibration_posts),
-        HEAD_ACTION,
-        target_accuracy=args.accuracy_target,
-    )
-    net.calibrate(
-        theme_head_samples(calibration_posts),
-        HEAD_THEME,
-        target_accuracy=args.accuracy_target,
-    )
+    if not is_sortpost:
+        net.calibrate(
+            action_head_samples(calibration_posts),
+            HEAD_ACTION,
+            target_accuracy=args.accuracy_target,
+        )
+        net.calibrate(
+            theme_head_samples(calibration_posts),
+            HEAD_THEME,
+            target_accuracy=args.accuracy_target,
+        )
 
     # Ростки: посты, которых сеть не узнала, и у которых одинаковый отпечаток.
-    if not is_linear:
+    if is_counts:
         for post in fit_posts:
             if post.action == "publish" and post.theme:
                 net.observe_unclaimed(post.text, example=post.lip)
 
     action_report = evaluate_action(net, holdout_posts)
     theme_report = evaluate_theme(net, holdout_posts)
-    collisions = measure_collisions([p.text for p in train_posts], sample=args.collision_sample)
+    collisions = (
+        {}
+        if is_sortpost
+        else measure_collisions([p.text for p in train_posts], sample=args.collision_sample)
+    )
 
     model_path: Optional[Path] = None
     if not args.no_save:
-        if is_linear:
+        if is_sortpost or is_linear:
             model_path = net.save(Path(args.model) if args.model else None)
         else:
             model_path = save_net(net, Path(args.model) if args.model else None)
@@ -337,18 +442,16 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             head_name: {name: round(value, 3) for name, value in zip(head.classes, head.thresholds)}
             for head_name, head in net.heads.items()
         },
-        "model_kind": "linear" if is_linear else "counts",
+        "model_kind": "sortpost" if is_sortpost else ("linear" if is_linear else "counts"),
         "model": {
             "path": str(model_path) if model_path else "",
             "bytes": (
-                model_path.stat().st_size
-                if model_path
-                else (net.packed_size() if not is_linear else 0)
+                model_path.stat().st_size if model_path else (net.packed_size() if is_counts else 0)
             ),
             "buckets": getattr(net, "buckets", 0),
-            "grains": 0 if is_linear else net.grain_count(),
-            "witnesses": 0 if is_linear else net.witness_count(),
-            "sprouts_pending": 0 if is_linear else len(net.pending_sprouts()),
+            "grains": net.grain_count() if is_counts else 0,
+            "witnesses": net.witness_count() if is_counts else 0,
+            "sprouts_pending": len(net.pending_sprouts()) if is_counts else 0,
         },
         "collisions": collisions,
     }
@@ -412,6 +515,57 @@ async def handle_sprouts(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
     return report
 
 
+async def handle_retrain_themes(args: argparse.Namespace) -> Optional[Dict[str, Any]]:
+    """Быстро переучить тематическую голову ZernoSP под новый список тем.
+
+    Голова действия не трогается: меняется только соответствие «пост → тема».
+    """
+    if not getattr(args, "retrain_themes", False):
+        return None
+    load_env_files([Path(args.env_file)])
+    import database.models  # noqa: F401,E402
+    from database.connection import AsyncSessionLocal
+
+    target = Path(args.model) if args.model else default_path()
+    net = ZernoSP.load(target)
+    if net is None:
+        raise SystemExit(
+            f"ЗЕРНО: модель ZernoSP не найдена ({target}). Сначала обучите её "
+            "(scripts/zerne_train.py --sortpost ...)."
+        )
+    async with AsyncSessionLocal() as session:
+        themes = await fetch_canonical_themes(session)
+        if args.themes:
+            themes = {name.strip() for name in args.themes.split(",") if name.strip()}
+        posts = await fetch_labeled(
+            session,
+            limit=args.limit,
+            themes=themes or None,
+            operator_only=args.operator_only,
+        )
+    attach_duplicate_context(posts)
+    samples = [
+        (post.text, post.theme, post_context(post))
+        for post in posts
+        if post.action == "publish" and post.theme
+    ]
+    started = time.perf_counter()
+    report = net.retrain_themes(
+        samples,
+        epochs=args.theme_epochs,
+        themes=sorted(themes) if themes else None,
+    )
+    seconds = time.perf_counter() - started
+    if not args.no_save:
+        net.save(target)
+    return {
+        "model": str(target),
+        "retrain_seconds": round(seconds, 2),
+        "examples_total": len(samples),
+        **report,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="обучение микросети сортировки постов (ЗЕРНО)")
     ap.add_argument(
@@ -471,6 +625,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     ap.add_argument("--model", default="", help="куда писать модель (по умолчанию — путь пакета)")
     ap.add_argument(
+        "--sortpost",
+        action="store_true",
+        help="обучить Зерно-СортПост (ZernoSP): softmax над словами и контекстом",
+    )
+    ap.add_argument(
         "--linear",
         action="store_true",
         help="обучить линейную модель (перцептрон по хешированным корзинам) вместо счётчиков",
@@ -478,14 +637,42 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--buckets",
         type=int,
-        default=1 << 20,
-        help="сколько корзин у линейной модели (степень двойки)",
+        default=0,
+        help="сколько корзин у модели (0 — по умолчанию: ZernoSP 2^21, линейная 2^20)",
     )
     ap.add_argument(
         "--epochs",
         type=int,
+        default=None,
+        help="эпох обучения модели (по умолчанию: 3 для ZernoSP, 2 для остальных)",
+    )
+    ap.add_argument(
+        "--alpha",
+        type=float,
+        default=1e-4,
+        help="L2-регуляризация ZernoSP (по умолчанию 1e-4)",
+    )
+    ap.add_argument(
+        "--loss",
+        default="ovr",
+        choices=["ovr", "softmax"],
+        help="функция потерь ZernoSP: ovr (по умолчанию, как SGDClassifier) или softmax",
+    )
+    ap.add_argument(
+        "--themes",
+        default="",
+        help="новый список тем через запятую (по умолчанию — канонические из БД)",
+    )
+    ap.add_argument(
+        "--retrain-themes",
+        action="store_true",
+        help="только переучить голову темы ZernoSP под --themes, не трогая действие",
+    )
+    ap.add_argument(
+        "--theme-epochs",
+        type=int,
         default=2,
-        help="эпох обучения линейной модели",
+        help="эпох переучивания тематической головы",
     )
     ap.add_argument("--env-file", default=str(_ROOT / "config" / "local-stand.env"))
     ap.add_argument("--report", default="", help="куда писать отчёт в JSON")
@@ -497,6 +684,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--sprout-name", default="", help="имя темы для принятого ростка")
     ap.add_argument("--reject-sprout", default="", help="отклонить росток по id")
     args = ap.parse_args(argv)
+
+    retrain_report = asyncio.run(handle_retrain_themes(args))
+    if retrain_report is not None:
+        text = json.dumps(retrain_report, ensure_ascii=False, indent=2)
+        print(text)
+        if args.report:
+            target = Path(args.report)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        return 0
 
     sprouts_report = asyncio.run(handle_sprouts(args))
     if sprouts_report is not None:
