@@ -355,6 +355,7 @@ async def record_verdicts(
                         text_snapshot,
                         str(verdict_json.get("action") or ""),
                         str(verdict_json.get("theme") or ""),
+                        {"region": region, "lip": v.lip},
                     )
                 )
 
@@ -533,6 +534,10 @@ async def _zerne_learn(
             ai_value=ai_value,
             operator_value=operator_value,
             action=action or "",
+            context={
+                "region": classification.region_code or "",
+                "lip": classification.lip or "",
+            },
         )
     except Exception as exc:  # noqa: BLE001 — обучение сети не обязано мешать правке
         logger.warning("ЗЕРНО: хук обучения не отработал: %s: %s", type(exc).__name__, exc)

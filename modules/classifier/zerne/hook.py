@@ -126,6 +126,11 @@ def load_cached(path: Optional[Path] = None) -> Optional[Zerne]:
 
         net = LinearZerne.load(target)
     if net is None:
+        # И третий формат — Зерно-СортПост (zernosp/1): логистика + контекст.
+        from modules.classifier.zerne.sortpost import ZernoSP
+
+        net = ZernoSP.load(target)
+    if net is None:
         return None
     with _LOCK:
         _CACHE[key] = (net, mtime)
@@ -159,6 +164,7 @@ def learn_from_reaction(
     operator_value: Any = None,
     ai_value: Any = None,
     action: str = "",
+    context: Optional[Dict[str, Any]] = None,
     path: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Обучить сеть на одной реакции оператора.
@@ -183,22 +189,19 @@ def learn_from_reaction(
             if net is None:
                 return None
             try:
+                features = _counts_for(net, text, context)
                 if verdict_type == "action":
                     label = _label_from(operator_value) or _label_from(ai_value)
                     head = net.heads[HEAD_ACTION]
                     if label and label in head.classes:
-                        changed = head.observe(
-                            head.classes.index(label), _counts_for(net, text), weight=strength
-                        )
+                        changed = head.observe(head.classes.index(label), features, weight=strength)
                 elif verdict_type == "theme":
                     label = _label_from(operator_value) or _label_from(ai_value)
                     if label and label != "мусор" and action == "publish":
                         head = net.heads[HEAD_THEME]
                         if label not in head.classes:
                             net.add_class(HEAD_THEME, label)
-                        changed = head.observe(
-                            head.classes.index(label), _counts_for(net, text), weight=strength
-                        )
+                        changed = head.observe(head.classes.index(label), features, weight=strength)
             except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
                 logger.warning(
                     "ЗЕРНО: обучение на реакции не удалось: %s: %s", type(exc).__name__, exc
@@ -218,10 +221,13 @@ def learn_from_reaction(
     return {"verdict_type": verdict_type, "changed": changed, "strength": strength}
 
 
-def _counts_for(net, text: str):
+def _counts_for(net, text: str, context: Optional[Dict[str, Any]] = None):
     """Признаки поста в формате конкретной модели (счётчики или корзины)."""
     if hasattr(net, "feature_counts"):
-        return net.feature_counts(text)
+        try:
+            return net.feature_counts(text, context)
+        except TypeError:
+            return net.feature_counts(text)
     from modules.classifier.zerne.grains import grains
 
     return grains(text)
@@ -250,18 +256,20 @@ def online_enabled() -> bool:
 
 
 def learn_from_verdicts(
-    samples: Iterable[Tuple[str, str, str]],
+    samples: Iterable[Tuple[Any, ...]],
     *,
     weight: int = 1,
     path: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Дообучить сеть на пачке новых вердиктов MiniMax/большой модели.
 
-    samples — тройки (text, action, theme). Учимся только тому, что уже
-    является допустимой меткой: действие — из классов головы, тема — только
-    у публикуемых постов и только из уже существующих створок. Неизвестную
-    тему онлайн не заводим: новый класс создаёт человек (правка/росток), а
-    поток вердиктов приносит и шум (неканонические написания вроде «novost»).
+    samples — тройки (text, action, theme) или четвёрки
+    (text, action, theme, context), где context — район/владелец/дубль для
+    ZernoSP. Учимся только тому, что уже является допустимой меткой:
+    действие — из классов головы, тема — только у публикуемых постов и только
+    из уже существующих створок. Неизвестную тему онлайн не заводим: новый
+    класс создаёт человек (правка/росток), а поток вердиктов приносит и шум
+    (неканонические написания вроде «novost»).
 
     Почему пачкой. Один вызов на вердикт означал бы save/prune на каждый
     пост; пачка из 200 вердиктов обрабатывается одним чтением модели, одной
@@ -282,11 +290,21 @@ def learn_from_verdicts(
                 skipped_themes = 0
                 action_head = net.heads[HEAD_ACTION]
                 theme_head = net.heads[HEAD_THEME]
-                for text, action, theme in samples:
+                for sample in samples:
+                    if len(sample) >= 4:
+                        text, action, theme, context = (
+                            sample[0],
+                            sample[1],
+                            sample[2],
+                            sample[3],
+                        )
+                    else:
+                        text, action, theme = sample[0], sample[1], sample[2]
+                        context = None
                     body = (text or "").strip()
                     if not body or not action:
                         continue
-                    counts = _counts_for(net, body)
+                    counts = _counts_for(net, body, context)
                     learned_here = False
                     if action in action_head.classes:
                         changed += action_head.observe(

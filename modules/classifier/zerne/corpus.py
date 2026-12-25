@@ -17,7 +17,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -39,6 +40,7 @@ class LabeledPost:
     region_code: str = ""
     created_at: Optional[datetime] = None
     source: str = "ai"  # ai | operator
+    context: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def is_operator(self) -> bool:
@@ -100,6 +102,54 @@ async def fetch_canonical_themes(session) -> Set[str]:
 
     rows = (await session.execute(select(ClassifierTheme.name))).all()
     return {name for (name,) in rows if name}
+
+
+async def fetch_owner_metadata(session) -> Dict[str, List[str]]:
+    """Метаданные сообществ для контекста ZernoSP: владелец → [район, категория, имя]."""
+    from sqlalchemy import select
+
+    import database.models  # noqa: F401
+    from database.models import Community, Region
+
+    rows = (
+        await session.execute(
+            select(Community.vk_id, Community.category, Community.name, Region.code).join(
+                Region, Community.region_id == Region.id, isouter=True
+            )
+        )
+    ).all()
+    out: Dict[str, List[str]] = {}
+    for vk_id, category, name, code in rows:
+        if vk_id is None:
+            continue
+        out[str(abs(int(vk_id)))] = [code or "", category or "", name or ""]
+    return out
+
+
+async def fetch_region_metadata(session) -> Dict[str, Dict[str, Any]]:
+    """Метаданные районов: код → имя, тип и локальные топонимы."""
+    from sqlalchemy import select
+
+    import database.models  # noqa: F401
+    from database.models import Region
+    from database.models_extended import RegionConfig
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for code, name, kind in (
+        await session.execute(select(Region.code, Region.name, Region.kind))
+    ).all():
+        out[str(code)] = {"name": name or "", "kind": kind or "", "localities": []}
+    for code, localities in (
+        await session.execute(select(RegionConfig.region_code, RegionConfig.localities))
+    ).all():
+        info = out.setdefault(str(code), {"name": "", "kind": "", "localities": []})
+        if isinstance(localities, str):
+            try:
+                localities = json.loads(localities)
+            except (TypeError, ValueError):
+                localities = []
+        info["localities"] = [str(x) for x in (localities or [])]
+    return out
 
 
 async def fetch_labeled(
