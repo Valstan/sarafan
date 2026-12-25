@@ -416,6 +416,9 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
     )
 
     model_path: Optional[Path] = None
+    if is_sortpost:
+        net.stats["accuracy_all_action"] = round(action_report["accuracy_all"], 4)
+        net.stats["accuracy_all_theme"] = round(theme_report["accuracy_all_publish"], 4)
     if not args.no_save:
         if is_sortpost or is_linear:
             model_path = net.save(Path(args.model) if args.model else None)

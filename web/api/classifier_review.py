@@ -30,6 +30,7 @@ async def feed(
     region: str = Query("", description="код района (опционально)"),
     only_unreviewed: bool = Query(True, description="только неразобранные (не финализированные)"),
     limit: int = Query(50, ge=1, le=200),
+    sort: str = Query("newest", pattern="^(newest|zerne)$"),
 ):
     """Лента: пост + вердикт нейронки для оператора."""
     async with AsyncSessionLocal() as session:
@@ -38,6 +39,7 @@ async def feed(
             region_code=region.strip() or None,
             only_unreviewed=only_unreviewed,
             limit=limit,
+            sort=sort,
         )
     return {"count": len(items), "items": items}
 
@@ -256,6 +258,7 @@ async def feed_grouped(
     region: str = Query("", description="код района (опционально)"),
     limit: int = Query(5000, ge=1, le=20000),
     cards_per_block: int = Query(40, ge=1, le=500),
+    sort: str = Query("newest", pattern="^(newest|zerne)$"),
 ):
     """Лента блоками «вердикт × тема» с схлопнутыми дословными дублями.
 
@@ -270,6 +273,7 @@ async def feed_grouped(
             region_code=region.strip() or None,
             limit=limit,
             cards_per_block=cards_per_block,
+            sort=sort,
         )
     return {"blocks": blocks, "count": sum(b["total"] for b in blocks)}
 

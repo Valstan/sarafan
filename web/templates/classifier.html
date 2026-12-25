@@ -161,6 +161,12 @@
                         <input class="form-check-input" type="checkbox" id="cf-grouped" checked>
                         <label class="form-check-label small" for="cf-grouped">группировать похожее</label>
                     </div>
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" id="cf-zerne" checked>
+                        <label class="form-check-label small" for="cf-zerne">
+                            сначала спорные/неуверенные (ZernoSP)
+                        </label>
+                    </div>
                 </div>
             </div>
         </div>
@@ -465,6 +471,19 @@ function esc(s) {
     return (s || "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
+// Подсказка ZernoSP в карточке: её действие/тема/уверенность и спор с вердиктом.
+function zerneHintHTML(it) {
+    const z = it.zerne;
+    if (!z) return "";
+    const conf = Math.round((z.confidence || 0) * 100);
+    const agree = !z.disagrees;
+    const label = `${ACTIONS[z.action] || z.action || "?"} · ${z.theme || "?"} · ${conf}%`;
+    return `<div class="small mb-2">
+        <span class="badge ${agree ? "bg-success" : "bg-danger"}" title="подсказка ZernoSP">ЗерноSP: ${esc(label)}</span>
+        ${agree ? "" : `<span class="text-danger ms-1">расходится с вердиктом</span>`}
+    </div>`;
+}
+
 // ─────────── Случайная пачка на проверку (заказ владельца 2026-08-20) ───────────
 //
 // Что уже показывали в этом заходе. Нужно только для «дать ещё 10»: закрытые
@@ -523,6 +542,7 @@ async function loadFeed() {
     const region = document.getElementById("cf-region").value.trim();
     const unreacted = document.getElementById("cf-unreacted").checked;
     const grouped = document.getElementById("cf-grouped").checked;
+    const prioritize = document.getElementById("cf-zerne")?.checked;
     const feed = document.getElementById("cf-feed");
     const empty = document.getElementById("cf-empty");
 
@@ -536,9 +556,10 @@ async function loadFeed() {
     // четырёх десятков одинаковых постов раскидана по всей ленте, и в окне из
     // 60 карточек от неё видны один-два — то есть постранично группировать
     // нечего. Плоский режим оставлен для тонкой, поштучной правки.
+    const sortParam = prioritize ? "&sort=zerne" : "&sort=newest";
     if (grouped && unreacted) {
         const r = await fetch(`/api/classifier-review/feed/grouped?limit=5000&cards_per_block=40`
-            + (region ? `&region=${encodeURIComponent(region)}` : ""));
+            + (region ? `&region=${encodeURIComponent(region)}` : "") + sortParam);
         const data = await r.json();
         empty.classList.toggle("d-none", data.count > 0);
         if (!data.count) { emptyText(empty); return; }
@@ -547,7 +568,7 @@ async function loadFeed() {
     }
 
     const url = `/api/classifier-review/feed?only_unreviewed=${unreacted}&limit=60`
-        + (region ? `&region=${encodeURIComponent(region)}` : "");
+        + (region ? `&region=${encodeURIComponent(region)}` : "") + sortParam;
     const r = await fetch(url);
     const data = await r.json();
     empty.classList.toggle("d-none", data.count > 0);
@@ -629,6 +650,7 @@ function cardHTML(it) {
           </div>
           <div class="text-muted small mb-2" style="white-space:pre-wrap;max-height:6em;overflow:auto;">${esc(it.post_text) || "<i>без текста</i>"}</div>
           ${dupList}
+          ${zerneHintHTML(it)}
           ${v.media_summary ? `<div class="small mb-2"><span class="badge bg-info text-dark">📷 ИИ увидел</span> <span class="text-secondary">${esc(v.media_summary)}</span></div>` : ""}
           ${v.reasoning ? `<div class="fst-italic small text-secondary mb-2">↳ ${esc(v.reasoning)}</div>` : ""}
           ${mergeBlock(it, v)}
@@ -1033,6 +1055,7 @@ document.getElementById("cf-refresh").addEventListener("click", () => {
 document.getElementById("cf-unreacted").addEventListener("change", loadFeed);
 document.getElementById("cf-grouped").addEventListener("change", loadFeed);
 document.getElementById("cf-random").addEventListener("change", loadFeed);
+document.getElementById("cf-zerne").addEventListener("change", loadFeed);
 document.getElementById("cf-rules-refresh").addEventListener("click", loadRules);
 document.getElementById("cf-rule-add").addEventListener("click", addRule);
 document.getElementById("cf-theme-add-btn").addEventListener("click", addThemeFromEditor);

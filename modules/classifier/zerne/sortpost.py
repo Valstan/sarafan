@@ -464,7 +464,9 @@ class LinearHead:
         return out
 
     def probabilities(self, features: Dict[int, float]) -> List[float]:
-        scores = self.scores(features)
+        return self.probabilities_from_scores(self.scores(features))
+
+    def probabilities_from_scores(self, scores: Sequence[float]) -> List[float]:
         if self.loss == "ovr":
             return [1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, score)))) for score in scores]
         return _softmax(scores)
@@ -682,6 +684,34 @@ class ZernoSP:
         elif decision.action and decision.action != "publish":
             decision.theme = TRASH_THEME
         return decision
+
+    def assess(self, text: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Компактная подсказка для ленты оператора: действие, тема, уверенность."""
+        features = self.space.features(text, context)
+        action_head = self.heads[HEAD_ACTION]
+        scores = action_head.scores(features)
+        order = action_head.top(scores)
+        action = action_head.classes[order[0]] if order else ""
+        probs = action_head.probabilities_from_scores(scores)
+        confidence = probs[order[0]] if order and probs else 0.0
+        theme = ""
+        theme_confidence = 0.0
+        if action == "publish":
+            theme_head = self.heads[HEAD_THEME]
+            if theme_head.classes:
+                tscores = theme_head.scores(features)
+                torder = theme_head.top(tscores)
+                theme = theme_head.classes[torder[0]]
+                tprobs = theme_head.probabilities_from_scores(tscores)
+                theme_confidence = tprobs[torder[0]] if tprobs else 0.0
+        elif action:
+            theme = TRASH_THEME
+        return {
+            "action": action,
+            "theme": theme,
+            "confidence": round(confidence, 4),
+            "theme_confidence": round(theme_confidence, 4),
+        }
 
     def probabilities(
         self, text: str, context: Optional[Dict[str, Any]] = None

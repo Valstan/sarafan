@@ -17,6 +17,7 @@ owner_id, has_media}``; ключ идентичности — ``lip``. Обще�
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -408,28 +409,92 @@ async def record_verdicts(
 # ---------------------------------------------------------------------------
 
 
+def _zerne_hint_enabled() -> bool:
+    return os.getenv("ZERNE_FEED_HINT_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+
+
+def _attach_zerne_suggestions(items: Sequence[Dict[str, Any]]) -> None:
+    """Добавить в карточки ленты подсказку ZernoSP: действие, тема, уверенность."""
+    if not items or not _zerne_hint_enabled():
+        return
+    try:
+        from modules.classifier.zerne.hook import load_cached
+        from modules.classifier.zerne.sortpost import ZernoSP
+
+        net = load_cached()
+        if not isinstance(net, ZernoSP):
+            return
+    except Exception as exc:  # noqa: BLE001 — подсказка не должна ронять ленту
+        logger.warning("ЗЕРНО: подсказка в ленте недоступна: %s: %s", type(exc).__name__, exc)
+        return
+    for item in items:
+        try:
+            suggestion = net.assess(
+                item.get("post_text") or "",
+                {"region": item.get("region_code") or "", "lip": item.get("lip") or ""},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ЗЕРНО: подсказка не посчитана: %s: %s", type(exc).__name__, exc)
+            continue
+        verdict = item.get("verdict") or {}
+        verdict_action = str(verdict.get("action") or "").strip().lower()
+        verdict_theme = str(verdict.get("theme") or "").strip()
+        disagrees = bool(
+            suggestion.get("action") and verdict_action and suggestion["action"] != verdict_action
+        )
+        if (
+            not disagrees
+            and verdict_action == "publish"
+            and suggestion.get("theme")
+            and verdict_theme
+            and suggestion["theme"] != verdict_theme
+        ):
+            disagrees = True
+        suggestion["disagrees"] = disagrees
+        item["zerne"] = suggestion
+
+
+def _zerne_sort_key(item: Dict[str, Any]) -> tuple:
+    """Спорные и неуверенные карточки — первыми."""
+    zerne = item.get("zerne")
+    if not zerne:
+        return (2, 0.0)
+    return (0 if zerne.get("disagrees") else 1, float(zerne.get("confidence") or 0.0))
+
+
 async def review_feed(
     session,
     *,
     region_code: Optional[str] = None,
     only_unreviewed: bool = True,
     limit: int = 50,
+    sort: str = "newest",
 ) -> List[Dict[str, Any]]:
     """Вердикты + снапшот текста для операторской ленты (свежие первыми).
 
     ``only_unreviewed`` фильтрует по ``reviewed_at`` (явная финализация), НЕ по
     «есть ли реакция» — чтобы пост с частичной правкой (сменил тему, но ещё не
     завершил) оставался в ленте до «Готово» / «Согласен со всем».
+    ``sort="zerne"`` — сначала спорные/неуверенные по подсказке ZernoSP.
     """
+    fetch_limit = limit
+    if sort == "zerne":
+        fetch_limit = min(500, max(limit, limit * 4))
     stmt = (
-        select(ContentClassification).order_by(ContentClassification.created_at.desc()).limit(limit)
+        select(ContentClassification)
+        .order_by(ContentClassification.created_at.desc())
+        .limit(fetch_limit)
     )
     if region_code:
         stmt = stmt.where(ContentClassification.region_code == region_code)
     if only_unreviewed:
         stmt = stmt.where(ContentClassification.reviewed_at.is_(None))
     rows = (await session.execute(stmt)).scalars().all()
-    return await _attach_filter_decision(session, rows)
+    items = await _attach_filter_decision(session, rows)
+    if sort == "zerne":
+        items.sort(key=_zerne_sort_key)
+        return items[:limit]
+    return items
 
 
 async def _attach_filter_decision(session, rows: Sequence[Any]) -> List[Dict[str, Any]]:
@@ -455,6 +520,7 @@ async def _attach_filter_decision(session, rows: Sequence[Any]) -> List[Dict[str
             dr = amap.get(item["lip"])
             item["filter_decision"] = dr[0] if dr else None
             item["filter_reason"] = dr[1] if dr else None
+    _attach_zerne_suggestions(items)
     return items
 
 
@@ -1327,6 +1393,7 @@ async def review_feed_grouped(
     region_code: Optional[str] = None,
     limit: int = 5000,
     cards_per_block: int = 40,
+    sort: str = "newest",
 ) -> List[Dict[str, Any]]:
     """Лента блоками «вердикт × тема», внутри блока дословные дубли схлопнуты.
 
@@ -1338,7 +1405,9 @@ async def review_feed_grouped(
     запроса), ``cards_per_block`` — только число нарисованных карточек, а
     ``total``/``ids`` остаются полными.
     """
-    items = await review_feed(session, region_code=region_code, only_unreviewed=True, limit=limit)
+    items = await review_feed(
+        session, region_code=region_code, only_unreviewed=True, limit=limit, sort=sort
+    )
 
     blocks: Dict[tuple, Dict[str, Any]] = {}
     for item in items:
@@ -1379,8 +1448,23 @@ async def review_feed_grouped(
         block["hidden_cards"] = len(all_cards) - len(block["cards"])
         out.append(block)
     # Крупные блоки первыми: пачка на 267 карточек экономит больше нажатий, чем
-    # блок на три, и должна попадаться оператору раньше.
-    out.sort(key=lambda b: b["total"], reverse=True)
+    # блок на три, и должна попадаться оператору раньше. В режиме подсказки
+    # ZernoSP первыми идут блоки, где сеть чаще спорит с вердиктом.
+    if sort == "zerne":
+        for block in out:
+            cards = block["cards"]
+            block["zerne_disagrees"] = sum(
+                1 for card in cards if (card.get("zerne") or {}).get("disagrees")
+            )
+            confidences = [
+                float((card.get("zerne") or {}).get("confidence"))
+                for card in cards
+                if (card.get("zerne") or {}).get("confidence") is not None
+            ]
+            block["zerne_min_confidence"] = min(confidences) if confidences else 1.0
+        out.sort(key=lambda b: (-b["zerne_disagrees"], b["zerne_min_confidence"], -b["total"]))
+    else:
+        out.sort(key=lambda b: b["total"], reverse=True)
     return out
 
 
@@ -1514,6 +1598,9 @@ async def review_feed_random(
     picked = picked[:limit]
 
     items = await _attach_filter_decision(session, picked)
+    # Внутри случайной темы — спорные/неуверенные первыми: оператор чаще видит
+    # места, где сеть может ошибиться, а тема и пул остаются случайными.
+    items.sort(key=_zerne_sort_key)
 
     # Дословные дубли схлопываются так же, как в блочной ленте: пачка из десяти
     # копий одного текста — это одно решение оператора, а не десять.

@@ -25,6 +25,9 @@ os.environ.setdefault("MINIMAX_CLI_CAPACITY_ENABLED", "0")
 # Тесты самого хука включают выключатели явно и подставляют tmp-путь.
 os.environ.setdefault("ZERNE_ONLINE_LEARN_ENABLED", "0")
 os.environ.setdefault("ZERNE_LEARN_ENABLED", "0")
+# Подсказка ZernoSP в ленте оператора тоже выключена по умолчанию: иначе
+# каждый тест ленты грузил бы боевую 30-МБ модель в процесс тестов.
+os.environ.setdefault("ZERNE_FEED_HINT_ENABLED", "0")
 
 from datetime import datetime  # noqa: E402
 from unittest.mock import AsyncMock, MagicMock  # noqa: E402
