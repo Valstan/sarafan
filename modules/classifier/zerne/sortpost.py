@@ -65,6 +65,12 @@ WEIGHT_SCALE = 1000
 #: Предел целого веса (int16).
 WEIGHT_LIMIT = 32767
 
+#: Уровень zlib при сохранении. Уровень 1 сжимает 48 МБ весов за ~0,8 с
+#: против ~5,9 с у уровня 6, а файл больше всего на ~0,7 МБ. Онлайн-хук
+#: переписывает модель после каждой пачки вердиктов/правки оператора,
+#: поэтому скорость важнее пары сотен килобайт (замер 25.12.2026).
+COMPRESSION_LEVEL = 1
+
 #: Темп обучения по умолчанию для онлайн-дообучения.
 DEFAULT_LEARNING_RATE = 0.1
 
@@ -868,7 +874,9 @@ class ZernoSP:
             blobs = []
             for weights in head.weights:
                 raw = weights.tobytes()
-                blobs.append(base64.b64encode(zlib.compress(raw, 6)).decode("ascii"))
+                blobs.append(
+                    base64.b64encode(zlib.compress(raw, COMPRESSION_LEVEL)).decode("ascii")
+                )
             heads[name] = {
                 "classes": list(head.classes),
                 "thresholds": list(head.thresholds),
@@ -992,6 +1000,7 @@ def default_path() -> Path:
 
 
 __all__ = [
+    "COMPRESSION_LEVEL",
     "DEFAULT_BUCKETS",
     "FEDERAL_MARKERS",
     "FORMAT",
