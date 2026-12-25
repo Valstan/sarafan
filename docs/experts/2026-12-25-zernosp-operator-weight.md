@@ -21,19 +21,25 @@
 3. **Чего не хватало:** при полном переобучении вес правки оператора был равен
    весу согласия MiniMax (1.0) — то есть ценный сигнал не выделялся. Онлайн-хук
    уже взвешивал правку вдвое, полный retrain — нет.
+4. **Сохранение ZernoSP — 6,3 с** (12 классов × 2^21 int16, zlib уровень 6).
+   Онлайн-хук переписывает модель после каждой пачки/правки, поэтому реакция
+   оператора могла ждать секунды. Уровень 1 даёт 1,1 с при +0,96 МБ.
 
 ## План
 
 1. Добавить `--operator-weight` (по умолчанию 2.0) в `zerne_train.py`.
 2. При обучении ZernoSP передавать этот вес примерам с `source == "operator"`.
 3. Вывести в отчёт число правок оператора и вес.
-4. Прогнать smoke-обучение, pre-commit, тесты; PR.
+4. Снизить стоимость сохранения модели: `COMPRESSION_LEVEL = 1` в `sortpost.py`.
+5. Прогнать smoke-обучение, pre-commit, тесты; PR.
 
 ## Что сделал программист
 
 - `scripts/zerne_train.py`: `--operator-weight` (float, по умолчанию 2.0);
   в цикле обучения ZernoSP `weight=args.operator_weight if post.source ==
   "operator" else 1.0`; в отчёте `corpus.operator` и `corpus.operator_weight`.
+- `modules/classifier/zerne/sortpost.py`: `COMPRESSION_LEVEL = 1`; сохранение
+  модели ускорилось с 6,3 с до 1,1 с (файл 30,1 → 31,0 МБ).
 - Онлайн-хук не менялся: он уже учит правку с весом 2, согласие — 1.
 - Схема БД, конвейер и активная модель не менялись.
 
@@ -53,9 +59,10 @@
 | Проверка | Результат |
 |---|---|
 | `python -m py_compile scripts/zerne_train.py` | ок |
-| `zerne_train.py --sortpost --limit 8000 --epochs 1 --buckets 65536 --no-save` | см. прогон |
+| `zerne_train.py --sortpost --limit 8000 --epochs 1 --buckets 65536 --no-save` | ок |
+| `ZernoSP.save` после `COMPRESSION_LEVEL = 1` | 1,1 с (было 6,3 с), файл 31,0 МБ |
 | `pytest tests/test_classifier/test_zerne_sortpost.py tests/test_classifier/test_zerne.py -q` | 63 passed |
-| `pre-commit run --files scripts/zerne_train.py docs/experts/2026-12-25-zernosp-operator-weight.md` | см. прогон |
+| `pre-commit run --files scripts/zerne_train.py modules/classifier/zerne/sortpost.py docs/experts/2026-12-25-zernosp-operator-weight.md` | см. прогон |
 
 ## Приёмка
 
