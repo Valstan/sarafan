@@ -96,10 +96,11 @@
 
 | Проверка | Результат |
 |---|---|
-| `pytest tests/test_classifier/test_zerne_sortpost.py tests/test_classifier/test_zerne.py -q` | см. прогон |
-| `scripts/zerne_train.py --sortpost --limit 500000 --epochs 4 --buckets 2097152` | см. `temp/zernosp_full.json` |
-| `scripts/zerne_train.py --retrain-themes ...` | см. отчёт переучивания |
-| `pre-commit run --all-files` | см. прогон |
+| `pytest tests/test_classifier/test_zerne_sortpost.py tests/test_classifier/test_zerne.py tests/test_classifier/test_service.py -q` | **92 passed** |
+| `pytest tests/ -q` | **5910 passed, 37 skipped, 1 failed** — известное окруженческое `test_local_engine.py` (нет WSL) |
+| `scripts/zerne_train.py --sortpost --limit 500000 --epochs 3 --alpha 1e-4 --loss ovr` | действие **85,1 %** на всей выборке (14 685); тема 73,6 % на всех публикуемых; 30,1 МБ; 0,47 мс/пост; 701 с |
+| `scripts/zerne_train.py --retrain-themes --themes "новости,спорт,культура" --limit 60000` | 14 779 примеров, 3 темы, 2 эпохи — **10,19 с**; голова действия не тронута |
+| `pre-commit run --files ...` | black/isort/flake8 и гейты — зелёные |
 
 ## Приёмка
 
