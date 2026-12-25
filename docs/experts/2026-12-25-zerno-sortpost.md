@@ -71,7 +71,7 @@
 - `modules/classifier/zerne/__init__.py`, `rating.py`: экспорт `ZernoSP`,
   `ZernoR = RatingNet`.
 - `docs/adr/0034-zerno-sortpost-logistika-kontekst.md`, строка линзы, этот разбор.
-- Тесты: `tests/test_classifier/test_zerne_sortpost.py` (8 шт.) + старые 54.
+- Тесты: `tests/test_classifier/test_zerne_sortpost.py` (9 шт.) + старые 54.
 
 ## Вердикт критика
 
@@ -96,8 +96,8 @@
 
 | Проверка | Результат |
 |---|---|
-| `pytest tests/test_classifier/test_zerne_sortpost.py tests/test_classifier/test_zerne.py tests/test_classifier/test_service.py -q` | **92 passed** |
-| `pytest tests/ -q` | **5910 passed, 37 skipped, 1 failed** — известное окруженческое `test_local_engine.py` (нет WSL) |
+| `pytest tests/test_classifier/test_zerne_sortpost.py tests/test_classifier/test_zerne.py tests/test_classifier/test_service.py -q` | **93 passed** |
+| `pytest tests/ -q` | **5910 passed, 37 skipped, 1 failed** — известное окруженческое `test_local_engine.py` (нет WSL); после последнего фикса 93 passed в целевом наборе |
 | `scripts/zerne_train.py --sortpost --limit 500000 --epochs 3 --alpha 1e-4 --loss ovr` | действие **85,1 %** на всей выборке (14 685); тема 73,6 % на всех публикуемых; 30,1 МБ; 0,47 мс/пост; 701 с |
 | `scripts/zerne_train.py --retrain-themes --themes "новости,спорт,культура" --limit 60000` | 14 779 примеров, 3 темы, 2 эпохи — **10,19 с**; голова действия не тронута |
 | `pre-commit run --files ...` | black/isort/flake8 и гейты — зелёные |
