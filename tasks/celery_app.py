@@ -24,7 +24,7 @@ import hashlib
 import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from celery import Celery, signals
@@ -1193,6 +1193,127 @@ def distill_classifier_rules(limit: int = 200, days: Optional[int] = None):
     except Exception as e:
         logger.warning("classifier distill task failed: %s", e)
         return {"status": f"error:{type(e).__name__}"}
+
+
+@app.task(name="tasks.celery_app.retrain_zerne")
+def retrain_zerne():
+    """Недельное переобучение ZernoSP с накопленными правками оператора.
+
+    Учится в отдельном процессе (``scripts/zerne_train.py --sortpost``), пишет
+    модель во временный файл и заменяет активную только если точность на
+    holdout не ниже прошлой (или прошлой статистики нет). Старая модель
+    откладывается в ``model.zrn.bak``. Пока обучение идёт, онлайн-хук работает
+    с активной моделью; подмена — под его файловой блокировкой.
+    """
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    model = root / "classifier_run" / "zerne" / "model.zrn"
+    new_model = root / "classifier_run" / "zerne" / "model.zernosp.new.zrn"
+    report_path = root / "logs" / "zerne_retrain_report.json"
+    log_path = root / "logs" / "zerne_retrain.log"
+    lock_path = root / "classifier_run" / "zerne" / "retrain.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        # Застрявший замок старше 2 часов снимаем; иначе — уже идёт.
+        try:
+            if time.time() - lock_path.stat().st_mtime > 7200:
+                lock_path.unlink()
+                handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            else:
+                return {"status": "skipped:busy"}
+        except OSError as exc:
+            return {"status": f"error:{type(exc).__name__}"}
+    os.close(handle)
+    try:
+        command = [
+            sys.executable,
+            str(root / "scripts" / "zerne_train.py"),
+            "--sortpost",
+            "--limit",
+            "500000",
+            "--epochs",
+            "3",
+            "--alpha",
+            "1e-4",
+            "--loss",
+            "ovr",
+            "--operator-weight",
+            "2.0",
+            "--model",
+            str(new_model),
+            "--report",
+            str(report_path),
+        ]
+        logger.info("ZernoSP retrain: %s", " ".join(command))
+        started = time.time()
+        with log_path.open("w", encoding="utf-8") as log:
+            completed = subprocess.run(
+                command,
+                cwd=str(root),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=3600,
+                check=False,
+            )
+        if completed.returncode != 0 or not report_path.is_file():
+            return {"status": "error:train-failed", "returncode": completed.returncode}
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        new_accuracy = float((report.get("action") or {}).get("accuracy_all") or 0.0)
+        from modules.classifier.zerne.hook import _model_lock, forget_cache
+        from modules.classifier.zerne.sortpost import ZernoSP
+
+        old_accuracy = 0.0
+        try:
+            old = ZernoSP.load(model)
+            if old is not None:
+                old_accuracy = float(old.stats.get("accuracy_all_action") or 0.0)
+        except Exception:
+            old_accuracy = 0.0
+        if old_accuracy and new_accuracy + 0.005 < old_accuracy:
+            return {
+                "status": "skipped:regression",
+                "new_accuracy": new_accuracy,
+                "old_accuracy": old_accuracy,
+            }
+        new = ZernoSP.load(new_model)
+        if new is None:
+            return {"status": "error:new-model-unreadable"}
+        new.stats["accuracy_all_action"] = round(new_accuracy, 4)
+        new.stats["retrained_at"] = datetime.now(timezone.utc).isoformat()
+        new.save(new_model)
+        with _model_lock(model):
+            backup = model.with_name(model.name + ".bak")
+            if model.exists():
+                os.replace(model, backup)
+            os.replace(new_model, model)
+        forget_cache(model)
+        logger.info(
+            "ZernoSP retrain: модель заменена, accuracy %.4f -> %.4f",
+            old_accuracy,
+            new_accuracy,
+        )
+        return {
+            "status": "ok",
+            "new_accuracy": new_accuracy,
+            "old_accuracy": old_accuracy,
+            "seconds": round(time.time() - started, 1),
+        }
+    except subprocess.TimeoutExpired:
+        return {"status": "error:timeout"}
+    except Exception as exc:
+        logger.error("ZernoSP retrain failed: %s", exc, exc_info=True)
+        return {"status": f"error:{type(exc).__name__}"}
+    finally:
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
 
 
 @app.task(name="tasks.celery_app.check_classifier_heartbeat")
@@ -3203,6 +3324,15 @@ app.conf.beat_schedule = {
         "task": "tasks.celery_app.sweep_opencode_tmp",
         "schedule": crontab(minute="2,32"),
         "options": {"expires": 1500, "catchup": False},
+    },
+    # Еженедельное переобучение ZernoSP (воскресенье 04:50 MSK): учится на
+    # свежем корпусе с накопленными правками оператора (вес 2.0). Активная
+    # модель подменяется только если holdout-точность не просела; старая
+    # остаётся в model.zrn.bak. Минута :50 свободна от ночных задач.
+    "zerne-retrain-weekly": {
+        "task": "tasks.celery_app.retrain_zerne",
+        "schedule": crontab(minute=50, hour=4, day_of_week="sun"),
+        "options": {"expires": 3600, "catchup": False},
     },
 }
 

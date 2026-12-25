@@ -37,6 +37,28 @@ def net() -> ZernoSP:
     return model
 
 
+def test_assess_agrees_with_decide(net: ZernoSP):
+    """Подсказка для ленты повторяет решение и даёт уверенность."""
+    decision = net.decide(PUBLISH_TEXT, CONTEXT_MI)
+    suggestion = net.assess(PUBLISH_TEXT, CONTEXT_MI)
+    assert suggestion["action"] == decision.action
+    assert suggestion["theme"] == decision.theme
+    assert 0.0 <= suggestion["confidence"] <= 1.0
+
+
+def test_zerne_sort_key_puts_disagreement_first():
+    from modules.classifier.service import _zerne_sort_key
+
+    unsure = {"zerne": {"disagrees": True, "confidence": 0.2}}
+    confident = {"zerne": {"disagrees": False, "confidence": 0.95}}
+    missing = {}
+    assert sorted([missing, confident, unsure], key=_zerne_sort_key) == [
+        unsure,
+        confident,
+        missing,
+    ]
+
+
 def test_sortpost_learns_action_and_theme(net: ZernoSP):
     decision = net.decide(PUBLISH_TEXT, CONTEXT_MI)
     assert decision.action == "publish"
