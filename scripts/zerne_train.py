@@ -327,8 +327,9 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
 
     started = time.perf_counter()
     if is_sortpost:
-        # Softmax-SGD по кросс-энтропии: несколько эпох с перемешиванием;
+        # SGD по кросс-энтропии: несколько эпох с перемешиванием;
         # темп обучения — расписание 1/(alpha*(t+t0)), как у SGDClassifier.
+        # Правка оператора весомее согласия MiniMax: она приносит новый сигнал.
         rng = random.Random(42)
         for epoch in range(max(1, epochs)):
             shuffled = list(fit_posts)
@@ -340,6 +341,7 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
                     post.theme,
                     context=post_context(post),
                     alpha=args.alpha,
+                    weight=args.operator_weight if post.source == "operator" else 1.0,
                 )
                 if index and index % 20000 == 0:
                     print(
@@ -429,6 +431,8 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "holdout": len(holdout_posts),
             "holdout_days": args.holdout_days,
             "operator_only": bool(args.operator_only),
+            "operator": sum(1 for p in train_posts if p.source == "operator"),
+            "operator_weight": args.operator_weight,
             "themes": len(theme_classes),
             "action_classes": action_classes,
         },
@@ -651,6 +655,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=float,
         default=1e-4,
         help="L2-регуляризация ZernoSP (по умолчанию 1e-4)",
+    )
+    ap.add_argument(
+        "--operator-weight",
+        type=float,
+        default=2.0,
+        help="вес правки оператора при обучении ZernoSP (согласие — 1.0)",
     )
     ap.add_argument(
         "--loss",
