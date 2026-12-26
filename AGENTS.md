@@ -591,3 +591,17 @@ Get-ChildItem "$env:LOCALAPPDATA\sarafan-backups" | Sort-Object LastWriteTime -D
 ---
 
 **В сомнениях — спроси пользователя и дождись ответа, не делай предположений на проде.**
+
+## Agent skills
+
+### Issue tracker
+
+Задачи — раздел КАРМАНА «SARAFAN», `docs/PENDING_FOLLOWUPS.md` и `docs/pending/`; GitHub Issues не используются. См. `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Стандартные метки triage: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. См. `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` в корне (создаётся по мере надобности) и ADR в `docs/adr/`. См. `docs/agents/domain.md`.
