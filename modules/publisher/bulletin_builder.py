@@ -190,8 +190,14 @@ class BulletinBuilder:
             post_id = post_data.get("id", 0)
             post_text = post_data.get("text", "") or ""
 
-            # Skip posts with no text (problem 3)
-            if not post_text.strip():
+            # Вложения нужны до проверки на пустоту: медиа-пост без текста —
+            # полноценный кандидат (решение владельца по пилоту 30.10.2026:
+            # «заголовок + картинка без текста» считаем достаточным
+            # содержанием). Пропускаем только пост, у которого нет ни текста,
+            # ни вложений — иначе в сводку ушла бы пустая строка.
+            attachments = extract_vk_attachments(post_data)
+            post_attachments = build_attachments_list(attachments)
+            if not post_text.strip() and not post_attachments:
                 continue
 
             # Get group name (ключи в group_names — по abs(owner_id))
@@ -206,10 +212,6 @@ class BulletinBuilder:
             post_entry = self._format_post_entry(
                 post_data, post_text, owner_id, post_id, group_name
             )
-
-            # Extract attachments to check if they fit
-            attachments = extract_vk_attachments(post_data)
-            post_attachments = build_attachments_list(attachments)
 
             # Calculate total length if we add this post
             current_length = sum(len(part) for part in bulletin_parts)
@@ -314,11 +316,10 @@ class BulletinBuilder:
             parts.append(headline)
             parts.append("")
 
-        # Post marker + text
+        # Текст поста. У медиа-поста без текста содержание несут вложения;
+        # служебную заглушку «[без текста]» в публичный пост не ставим.
         if post_text:
             parts.append(post_text)
-        else:
-            parts.append("[без текста]")
 
         # Empty line between text and attribution only when attribution is present
         if not post_data.get("hide_attribution"):

@@ -124,7 +124,10 @@ async def fetch_publish_map(session, region_code: str) -> Dict[str, Optional[str
             )
         ).all()
         if not rows:
-            return set()
+            # Тип возврата — Dict[str, Optional[str]]; пустой set здесь ронял
+            # квоту тем в _apply_quota (`publish_map.get` → AttributeError) и
+            # оставлял её fail-open. 26.12–27.12 в логе 150 таких падений.
+            return {}
 
         corr_rows = (
             await session.execute(

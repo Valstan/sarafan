@@ -6,14 +6,15 @@ migrated from old_postopus stat_mode functionality.
 """
 
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.connection import get_db_session
-from database.models_extended import ParsingStats
+from database.models import Region
+from database.models_extended import CollectedPostAudit, ParsingStats, PublishedPost
 
 router = APIRouter(prefix="/api/parsing-stats", tags=["parsing-stats"])
 
@@ -255,6 +256,96 @@ async def get_publications(
         "publications": publications,
         "total_records": len(publications),
         "period_days": days,
+    }
+
+
+@router.get("/publication-map")
+async def get_publication_map(
+    region_code: Optional[str] = Query(None, description="Filter by region code"),
+    theme: Optional[str] = Query(None, description="Filter by wave theme"),
+    days: int = Query(14, ge=1, le=90, description="Number of days to look back"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Карта фактических выходов постов: регион × час (MSK).
+
+    Источник — журнал ``published_posts`` (что реально вышло), а не
+    ``parsing_stats`` (прогоны). Второй ряд — сколько постов собрано
+    (``collected_post_audit``, decision='kept'): видно, где теряется
+    материал. Время в БД — UTC; на карту отдаём часы MSK (+3).
+    """
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    pub_query = select(
+        PublishedPost.region_code,
+        PublishedPost.wave_theme,
+        PublishedPost.published_at,
+    ).where(PublishedPost.published_at >= cutoff)
+    if region_code:
+        pub_query = pub_query.where(PublishedPost.region_code == region_code)
+    if theme:
+        pub_query = pub_query.where(PublishedPost.wave_theme == theme)
+    pub_rows = (await db.execute(pub_query)).all()
+
+    region_rows = (await db.execute(select(Region.code, Region.name))).all()
+    names = {code: name for code, name in region_rows}
+
+    cells: Dict[tuple, int] = {}
+    by_region: Dict[str, Dict[str, Any]] = {}
+    by_theme: Dict[str, int] = {}
+    for rc, wave_theme, ts in pub_rows:
+        local = ts + timedelta(hours=3)
+        key = (rc, local.hour)
+        cells[key] = cells.get(key, 0) + 1
+        info = by_region.setdefault(rc, {"total": 0, "last": None})
+        info["total"] += 1
+        if info["last"] is None or local > info["last"]:
+            info["last"] = local
+        by_theme[wave_theme] = by_theme.get(wave_theme, 0) + 1
+
+    kept_query = select(
+        CollectedPostAudit.region_code,
+        func.count(),
+    ).where(
+        CollectedPostAudit.collected_at >= cutoff,
+        CollectedPostAudit.decision == "kept",
+    )
+    if region_code:
+        kept_query = kept_query.where(CollectedPostAudit.region_code == region_code)
+    if theme:
+        kept_query = kept_query.where(CollectedPostAudit.theme == theme)
+    kept_query = kept_query.group_by(CollectedPostAudit.region_code)
+    kept_rows = (await db.execute(kept_query)).all()
+    kept = {rc: int(n or 0) for rc, n in kept_rows}
+
+    codes = [region_code] if region_code else list(names)
+    regions = []
+    for code in codes:
+        info = by_region.get(code, {"total": 0, "last": None})
+        regions.append(
+            {
+                "code": code,
+                "name": names.get(code, code),
+                "total": info["total"],
+                "kept": kept.get(code, 0),
+                "last_published_at": (
+                    info["last"].isoformat() + "+03:00" if info["last"] else None
+                ),
+            }
+        )
+    regions.sort(key=lambda r: (r["total"], r["code"]))
+    return {
+        "period_days": days,
+        "regions": regions,
+        "hours": list(range(24)),
+        "cells": [
+            {"region_code": rc, "hour": hour, "count": count}
+            for (rc, hour), count in sorted(cells.items())
+        ],
+        "themes": [
+            {"theme": t, "count": c}
+            for t, c in sorted(by_theme.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "total_published": len(pub_rows),
+        "total_kept": sum(kept.values()),
     }
 
 
