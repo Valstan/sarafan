@@ -57,6 +57,15 @@ Get-ScheduledTask -TaskName "setka*" | Select-Object TaskName, State
 > отдельный no-login для БД смысла не добавляет; для него нужен отдельный
 > non-admin пользователь.
 
+> **Адаптивное расписание (пилот).** Метрики наших публикаций собираются в
+> `published_post_metrics` (таска `refresh_published_post_metrics`, раз в сутки в 00:20),
+> план лучших часов — в `adaptive_schedule_plans` (`compute_adaptive_schedule`, 03:35).
+> Включается env: `PUBLISHED_METRICS_ENABLED=1`, `ADAPTIVE_SCHEDULE_ENABLED=1`,
+> `ADAPTIVE_SCHEDULE_REGIONS=mi`, `ADAPTIVE_SCHEDULE_THEMES=novost`. Статическая
+> волна исключает пилотные регионы; диспетчер `dispatch_adaptive_waves` идёт каждые
+> 5 минут. Смотреть — `/publications` (блок «Адаптивное расписание») и `/pipeline`;
+> детали — [P304](pending/P304-adaptivnoe-raspisanie-pilot.md).
+
 Поднять все недостающие юниты **без перезагрузки** (живые не трогает, идёт по
 зависимостям, обходит паузу сторожа):
 

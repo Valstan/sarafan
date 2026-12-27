@@ -3314,10 +3314,12 @@ app.conf.beat_schedule = {
         "schedule": crontab(minute=5, hour="*/3"),
         "options": {"expires": 3 * 3600, "catchup": False},
     },
-    # Метрики наших публикаций для адаптивного расписания: каждые 6 часов.
+    # Метрики наших публикаций: раз в сутки (00:20), план считается в 03:35.
+    # Чаще не нужно: метрики наших постов меняются медленно, а wall.getById
+    # ходит по 10k+ URL и делит READ-токен с парсером.
     "published-post-metrics-refresh": {
         "task": "tasks.celery_app.refresh_published_post_metrics",
-        "schedule": crontab(minute=20, hour="*/6"),
+        "schedule": crontab(minute=20, hour=0),
         "options": {"expires": 6 * 3600, "catchup": False},
     },
     # План лучших часов — раз в сутки после ночного сбора метрик.
@@ -3330,7 +3332,7 @@ app.conf.beat_schedule = {
     "adaptive-schedule-dispatch": {
         "task": "tasks.celery_app.dispatch_adaptive_waves",
         "schedule": crontab(minute="*/5"),
-        "options": {"expires": 240, "catchup": False},
+        "options": {"expires": 600, "catchup": False},
     },
     # Дистилляция правок оператора в правила — звено 7 петли (D-024): раз в
     # неделю, ночь понедельника. Частота продиктована сырьём, а не удобством:

@@ -68,6 +68,53 @@ def test_adaptive_excluded_regions_only_for_enabled_pilot(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_compute_plans_empty_themes_is_noop():
+    """Пустой список тем — не «возьми темы пилота», а именно ничего не считать."""
+    out = await sched.compute_plans(None, regions=["mi"], themes=[])
+    assert out["plans_written"] == 0
+
+
+@pytest.mark.asyncio
+async def test_plan_summary_marks_mixed_source(monkeypatch):
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_REGIONS", "mi")
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_THEMES", "novost")
+    engine = create_async_engine("sqlite+aiosqlite://")
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda c: Base.metadata.create_all(c, tables=[AdaptiveSchedulePlan.__table__])
+        )
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session:
+        session.add_all(
+            [
+                AdaptiveSchedulePlan(
+                    region_code="mi",
+                    theme="novost",
+                    hour=7,
+                    minute=40,
+                    score=100.0,
+                    samples=2,
+                    source="metrics",
+                ),
+                AdaptiveSchedulePlan(
+                    region_code="mi",
+                    theme="novost",
+                    hour=10,
+                    minute=40,
+                    score=None,
+                    samples=0,
+                    source="default",
+                ),
+            ]
+        )
+        await session.commit()
+        out = await sched.plan_summary(session, pilot_only=True)
+        assert out and out[0]["source"] == "mixed"
+        assert out[0]["samples"] == 2
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_compute_plans_uses_msk_hour_and_dedupes_url():
     engine = create_async_engine("sqlite+aiosqlite://")
     tables = [
