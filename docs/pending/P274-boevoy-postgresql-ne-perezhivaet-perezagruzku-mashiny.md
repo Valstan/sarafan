@@ -2,7 +2,7 @@
 
 > Запись `P274` реестра [PENDING_FOLLOWUPS](../PENDING_FOLLOWUPS.md). Индекс грепается, запись читается целиком, реестр целиком не читается никогда ([D-097](../../AGENTS.md)).
 
-**Статус:** 🔴 **переоткрыто 2026-12-27:** S4U-задача `setka-postgres` не стартует — PostgreSQL отказывается работать под админ-токеном. 26.12 в 18:30 БД упала, публикации стояли ~14 ч. Временно поднята `setka-postgres-interactive` (Interactive, Limited). Постоянный фикс — PR `fix/postgres-interactive-autostart` + перерегистрация задач от администратора.
+**Статус:** ✅ **закрыто 2026-12-27:** PR #1458 (`fix/postgres-interactive-autostart`) перевёл `setka-postgres` на Interactive (Limited). Задачи перерегистрированы от администратора; временная `setka-postgres-interactive` снята; `setka-postgres` — Running, health `healthy`, `start-all.ps1` поднимает недостающие юниты без перезагрузки.
 
 ## 2026-12-27 — почему S4U не работает
 
