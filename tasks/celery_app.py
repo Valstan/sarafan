@@ -1124,6 +1124,74 @@ def refresh_post_metrics(hours: int = 0):
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+@app.task(name="tasks.celery_app.refresh_published_post_metrics")
+def refresh_published_post_metrics(days: int = 14):
+    """Метрики наших собственных публикаций (охваты/реакции) для адаптивного расписания."""
+    try:
+        from modules.adaptive_schedule import published_metrics_enabled
+        from modules.published_metrics import refresh_published_metrics
+
+        if not published_metrics_enabled():
+            return {"ok": True, "skipped": "disabled"}
+
+        async def _run():
+            from database.connection import AsyncSessionLocal
+
+            async with AsyncSessionLocal() as session:
+                return await refresh_published_metrics(session, days=days)
+
+        return run_coro(_run())
+    except Exception as e:
+        logger.error("refresh_published_post_metrics failed: %s", e, exc_info=True)
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.task(name="tasks.celery_app.compute_adaptive_schedule")
+def compute_adaptive_schedule():
+    """Пересчитать лучшие часы публикаций по накопленным охватам."""
+    try:
+        from modules.adaptive_schedule import (
+            adaptive_schedule_enabled,
+            compute_plans,
+            published_metrics_enabled,
+        )
+
+        if not (adaptive_schedule_enabled() or published_metrics_enabled()):
+            return {"ok": True, "skipped": "disabled"}
+
+        async def _run():
+            from database.connection import AsyncSessionLocal
+
+            async with AsyncSessionLocal() as session:
+                return await compute_plans(session)
+
+        return run_coro(_run())
+    except Exception as e:
+        logger.error("compute_adaptive_schedule failed: %s", e, exc_info=True)
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+@app.task(name="tasks.celery_app.dispatch_adaptive_waves")
+def dispatch_adaptive_waves():
+    """Запустить пилотные волны, у которых по плану наступил час."""
+    try:
+        from modules.adaptive_schedule import adaptive_schedule_enabled, dispatch_due_waves
+
+        if not adaptive_schedule_enabled():
+            return {"ok": True, "skipped": "disabled"}
+
+        async def _run():
+            from database.connection import AsyncSessionLocal
+
+            async with AsyncSessionLocal() as session:
+                return await dispatch_due_waves(session)
+
+        return run_coro(_run())
+    except Exception as e:
+        logger.error("dispatch_adaptive_waves failed: %s", e, exc_info=True)
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
 @app.task(name="tasks.celery_app.distill_classifier_rules")
 def distill_classifier_rules(limit: int = 200, days: Optional[int] = None):
     """Дистилляция правок оператора в предложения правил — звено 7 (D-024).
@@ -3245,6 +3313,24 @@ app.conf.beat_schedule = {
         "task": "tasks.celery_app.refresh_post_metrics",
         "schedule": crontab(minute=5, hour="*/3"),
         "options": {"expires": 3 * 3600, "catchup": False},
+    },
+    # Метрики наших публикаций для адаптивного расписания: каждые 6 часов.
+    "published-post-metrics-refresh": {
+        "task": "tasks.celery_app.refresh_published_post_metrics",
+        "schedule": crontab(minute=20, hour="*/6"),
+        "options": {"expires": 6 * 3600, "catchup": False},
+    },
+    # План лучших часов — раз в сутки после ночного сбора метрик.
+    "adaptive-schedule-compute": {
+        "task": "tasks.celery_app.compute_adaptive_schedule",
+        "schedule": crontab(minute=35, hour=3),
+        "options": {"expires": 6 * 3600, "catchup": False},
+    },
+    # Диспетчер пилотных волн: раз в 5 минут, идемпотентность в Redis.
+    "adaptive-schedule-dispatch": {
+        "task": "tasks.celery_app.dispatch_adaptive_waves",
+        "schedule": crontab(minute="*/5"),
+        "options": {"expires": 240, "catchup": False},
     },
     # Дистилляция правок оператора в правила — звено 7 петли (D-024): раз в
     # неделю, ночь понедельника. Частота продиктована сырьём, а не удобством:

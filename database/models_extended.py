@@ -17,6 +17,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
 )
@@ -1182,3 +1183,57 @@ class SkippedDuplicate(Base):
 
     def __repr__(self):
         return f"<SkippedDuplicate {self.region_code}/{self.lip} ← {self.original_lip}>"
+
+
+class PublishedPostMetrics(Base):
+    """Снимок метрик нашего опубликованного поста (по уникальному URL).
+
+    Один URL — одна строка: в ``published_posts`` на одну сводку может быть
+    несколько строк (по числу исходников), поэтому ключ здесь — URL, а не id
+    журнала. ``None`` — метрика не измерена, это не ноль.
+    """
+
+    __tablename__ = "published_post_metrics"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, index=True)
+    published_url = Column(String(500), nullable=False, unique=True)
+    region_code = Column(String(50), nullable=True, index=True)
+    views = Column(Integer, nullable=True)
+    likes = Column(Integer, nullable=True)
+    comments = Column(Integer, nullable=True)
+    reposts = Column(Integer, nullable=True)
+    measured_at = Column(DateTime, default=datetime.utcnow, nullable=True)
+
+    def __repr__(self):
+        return f"<PublishedPostMetrics {self.published_url} views={self.views}>"
+
+
+class AdaptiveSchedulePlan(Base):
+    """План часов публикации для пары регион/тема (MSK).
+
+    ``source='metrics'`` — час выбран по охватам; ``default`` — запасной слот,
+    когда данных ещё нет. ``samples`` — сколько постов легло в оценку часа.
+    """
+
+    __tablename__ = "adaptive_schedule_plans"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, index=True)
+    region_code = Column(String(50), nullable=False)
+    theme = Column(String(50), nullable=False)
+    hour = Column(SmallInteger, nullable=False)
+    minute = Column(SmallInteger, nullable=False, default=40)
+    score = Column(Float, nullable=True)
+    samples = Column(Integer, nullable=False, default=0)
+    source = Column(String(16), nullable=False, default="default")
+    computed_at = Column(DateTime, default=datetime.utcnow, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_adaptive_schedule_plans_slot",
+            "region_code",
+            "theme",
+            "hour",
+            unique=True,
+        ),
+        Index("ix_adaptive_schedule_plans_region_theme", "region_code", "theme"),
+    )

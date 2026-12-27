@@ -56,6 +56,32 @@
         </div>
     </div>
 
+    <div class="card mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span><i class="bi bi-clock-history me-1"></i> Адаптивное расписание (пилот)</span>
+            <span class="small text-muted">
+                Часы выбираются по охватам наших постов; без данных — статический запас
+            </span>
+        </div>
+        <div class="card-body">
+            <div id="adaptiveStatus" class="small text-muted mb-2"></div>
+            <div class="table-responsive">
+                <table class="table table-sm table-hover align-middle mb-0" id="adaptiveTable">
+                    <thead>
+                        <tr>
+                            <th>Регион</th>
+                            <th>Тема</th>
+                            <th>Часы (МСК)</th>
+                            <th>Источник</th>
+                            <th>Примеров</th>
+                        </tr>
+                    </thead>
+                    <tbody id="adaptiveBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
     <div id="status" class="text-muted small mb-2"></div>
 
     <div class="table-responsive">
@@ -178,9 +204,41 @@ async function loadMap(params) {
     }).join("");
 }
 
+async function loadAdaptive() {
+    const status = document.getElementById("adaptiveStatus");
+    const body = document.getElementById("adaptiveBody");
+    let data;
+    try {
+        const resp = await fetch("/api/parsing-stats/adaptive-schedule");
+        data = await resp.json();
+    } catch (e) {
+        status.textContent = "⚠️ Ошибка загрузки адаптивного расписания: " + e;
+        return;
+    }
+    const settings = data.settings || {};
+    if (!settings.enabled) {
+        status.textContent = "Пилот выключен (ADAPTIVE_SCHEDULE_ENABLED).";
+        body.innerHTML = "";
+        return;
+    }
+    const plans = data.plans || [];
+    const regions = (settings.regions || []).join(", ");
+    const themes = (settings.themes || []).join(", ");
+    status.textContent = `Пилот: регионы ${regions || "—"}; темы ${themes || "—"}. Часы обновляются раз в сутки; без данных — запасные слоты.`;
+    if (!plans.length) {
+        body.innerHTML = `<tr><td colspan="5" class="text-muted">План ещё не рассчитан.</td></tr>`;
+        return;
+    }
+    body.innerHTML = plans.map(p => {
+        const hours = (p.hours || []).map(h => `${String(h.hour).padStart(2, "0")}:${String(h.minute).padStart(2, "0")}`).join(", ");
+        const src = p.source === "metrics" ? "по охватам" : "запасной";
+        return `<tr><td>${escapeHtml(p.region_code)}</td><td>${escapeHtml(p.theme)}</td><td>${escapeHtml(hours)}</td><td>${src}</td><td>${p.samples ?? 0}</td></tr>`;
+    }).join("");
+}
+
 async function load() {
     const params = buildParams();
-    await Promise.all([loadList(params), loadMap(params)]);
+    await Promise.all([loadList(params), loadMap(params), loadAdaptive()]);
 }
 
 document.getElementById("reloadBtn").addEventListener("click", load);
