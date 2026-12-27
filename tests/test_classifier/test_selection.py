@@ -999,3 +999,15 @@ async def test_unknown_engine_state_keeps_previous_behaviour(monkeypatch):
     assert called, "без состояния движка поведение прежнее"
     assert mode == selection.MODE_SKIP_WAVE
     assert out == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_publish_map_without_verdicts_is_empty_dict(db_session):
+    """Нет вердиктов — пустой dict, а не set: иначе квота тем падает.
+
+    Живой факт 26–27.12.2026: 150 раз `theme quota failed — fail-open:
+    AttributeError: 'set' object has no attribute 'get'`.
+    """
+    out = await selection.fetch_publish_map(db_session, "region-with-no-verdicts")
+    assert out == {}
+    assert isinstance(out, dict)

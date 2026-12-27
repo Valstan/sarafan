@@ -5,6 +5,11 @@
 
 {% block content %}
 <div class="container-fluid py-4">
+    <style>
+        #mapTable th, #mapTable td { text-align: center; white-space: nowrap; }
+        #mapTable thead th { position: sticky; top: 0; background: #fff; z-index: 1; }
+        #mapTable tbody th { position: sticky; left: 0; background: #fff; z-index: 2; text-align: left; }
+    </style>
     <div class="row mb-3 align-items-end g-2">
         <div class="col">
             <h1 class="h3 mb-0"><i class="bi bi-megaphone me-2"></i>История публикаций</h1>
@@ -25,6 +30,29 @@
         </div>
         <div class="col-auto">
             <button id="reloadBtn" class="btn btn-sm btn-primary"><i class="bi bi-arrow-clockwise"></i> Обновить</button>
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span><i class="bi bi-grid-3x3-gap me-1"></i> Карта выходов по часам (МСК)</span>
+            <span class="small text-muted">
+                Фактические публикации из журнала; расписание волн статическое — см.
+                <a href="/pipeline">карту конвейера</a>.
+            </span>
+        </div>
+        <div class="card-body">
+            <div id="mapStatus" class="small text-muted mb-2"></div>
+            <div class="table-responsive" style="max-height: 70vh; overflow: auto;">
+                <table class="table table-sm table-bordered align-middle mb-0" id="mapTable">
+                    <thead id="mapHead"></thead>
+                    <tbody id="mapBody"></tbody>
+                </table>
+            </div>
+            <div class="small text-muted mt-2">
+                Цвет — число публикаций за час. «Собрано» — посты, прошедшие сбор (kept),
+                «Вышло» — строки журнала публикаций.
+            </div>
         </div>
     </div>
 
@@ -64,14 +92,17 @@ function escapeHtml(s) {
     return div.innerHTML;
 }
 
-async function load() {
+function buildParams() {
     const region = document.getElementById("filterRegion").value.trim();
     const theme = document.getElementById("filterTheme").value.trim();
     const days = document.getElementById("filterDays").value;
     const params = new URLSearchParams({ days });
     if (region) params.set("region_code", region);
     if (theme) params.set("theme", theme);
+    return params;
+}
 
+async function loadList(params) {
     statusEl.textContent = "Загрузка…";
     rowsEl.innerHTML = "";
     let data;
@@ -100,6 +131,56 @@ async function load() {
             <td class="small">${link}</td>
         </tr>`;
     }).join("");
+}
+
+async function loadMap(params) {
+    const mapStatus = document.getElementById("mapStatus");
+    const mapHead = document.getElementById("mapHead");
+    const mapBody = document.getElementById("mapBody");
+    mapStatus.textContent = "Загрузка карты…";
+    let data;
+    try {
+        const resp = await fetch(`/api/parsing-stats/publication-map?${params}`);
+        data = await resp.json();
+    } catch (e) {
+        mapStatus.textContent = "⚠️ Ошибка загрузки карты: " + e;
+        return;
+    }
+    const regions = data.regions || [];
+    const hours = data.hours || [];
+    const cellMap = new Map();
+    for (const c of data.cells || []) {
+        cellMap.set(`${c.region_code}:${c.hour}`, c.count);
+    }
+    const total = data.total_published || 0;
+    const kept = data.total_kept || 0;
+    const conv = kept > 0 ? (100 * total / kept).toFixed(1) + "%" : "—";
+    mapStatus.textContent = `За ${data.period_days} дн.: вышло ${total}, собрано ${kept}, конверсия ${conv}. Регионов: ${regions.length}.`;
+    mapHead.innerHTML = `<tr><th>Регион</th>${hours.map(h => `<th>${String(h).padStart(2, "0")}</th>`).join("")}<th>Собрано</th><th>Вышло</th><th>Последний</th></tr>`;
+    if (!regions.length) {
+        mapBody.innerHTML = `<tr><td colspan="${hours.length + 4}" class="text-muted">Нет данных.</td></tr>`;
+        return;
+    }
+    mapBody.innerHTML = regions.map(r => {
+        const cells = hours.map(h => {
+            const n = cellMap.get(`${r.code}:${h}`) || 0;
+            const bg = n ? `rgba(13,110,253,${Math.min(0.15 + n * 0.18, 0.85)})` : "#f8f9fa";
+            const color = n >= 4 ? "#fff" : "#212529";
+            return `<td style="background:${bg};color:${color}" title="${escapeHtml(r.name)} — ${String(h).padStart(2, "0")}:00, ${n} постов">${n || "·"}</td>`;
+        }).join("");
+        return `<tr>
+            <th>${escapeHtml(r.name)} <span class="text-muted small">${escapeHtml(r.code)}</span></th>
+            ${cells}
+            <td>${r.kept ?? 0}</td>
+            <td>${r.total ?? 0}</td>
+            <td class="small text-nowrap">${fmtDate(r.last_published_at)}</td>
+        </tr>`;
+    }).join("");
+}
+
+async function load() {
+    const params = buildParams();
+    await Promise.all([loadList(params), loadMap(params)]);
 }
 
 document.getElementById("reloadBtn").addEventListener("click", load);

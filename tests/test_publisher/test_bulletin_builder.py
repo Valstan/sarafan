@@ -83,6 +83,27 @@ def test_all_posts_empty_text_yields_empty_bulletin():
     assert "#спортМалмыж" not in r.text
 
 
+def test_media_only_post_is_publishable():
+    """Пост без текста, но с фото — кандидат (решение владельца по пилоту).
+
+    Живой факт 27.12.2026: в Малмыже единственный кандидат волны был
+    медиа-постом без текста; сборщик пропускал его и две волны подряд
+    оставляли район без публикации.
+    """
+    post = _stub_post(4, "")
+    post["attachments"] = [
+        {"type": "photo", "photo": {"owner_id": -100, "id": 42}},
+    ]
+    b = BulletinBuilder(
+        header="", hashtags=["новости"], local_hashtag="#тест", max_text_length=4096
+    )
+    r = b.build_bulletin([post], group_names={"100": "Группа"})
+    assert r.post_count == 1
+    assert r.attachments_list == ["photo-100_42"]
+    assert "Рассказали в Группа" in r.text
+    assert "[без текста]" not in r.text
+
+
 def test_no_posts_fit_yields_empty_bulletin():
     """All candidate posts individually exceed max_text_length → empty bulletin, not header-only."""
     long = "Очень длинный текст. " * 200  # ~4000 chars × 3 posts > 4096 each + header
