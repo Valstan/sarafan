@@ -48,3 +48,4 @@
 - [координатор] Правка в ветке `fix/postgres-interactive-autostart`; после зелёных проверок — PR и squash-merge.
 - [тестер] Целевые тесты и полный `pytest` — после правки; результат фиксируется в PR.
 - [координатор] Перерегистрация задач на машине требует повышенного PowerShell: `apply-autostart.ps1`; после неё временная `setka-postgres-interactive` снимается.
+- [координатор] 27.12 09:57: `apply-autostart.ps1` выполнен от администратора; `setka-postgres` — Interactive/Limited/Running, временная задача снята, `start-all.ps1` поднял все юниты, health `healthy`. P274 закрыт.
