@@ -349,6 +349,19 @@ async def get_publication_map(
     }
 
 
+@router.get("/adaptive-schedule")
+async def get_adaptive_schedule(
+    pilot_only: bool = Query(True, description="Only pilot regions/themes"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """План адаптивных часов и настройки пилота для страницы карты."""
+    from modules.adaptive_schedule import adaptive_pilot_info, plan_summary
+
+    info = adaptive_pilot_info()
+    plans = await plan_summary(db, pilot_only=pilot_only)
+    return {"settings": info, "plans": plans}
+
+
 def calculate_aggregates(stats_records: List[ParsingStats]) -> dict:
     """Calculate aggregate statistics.
 

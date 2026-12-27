@@ -1,4 +1,4 @@
-﻿"""
+"""
 Celery tasks for Postopus migration - replaces crontab scheduling
 
 Migrated from old_postopus crontab entries to Celery Beat schedule.
@@ -1358,6 +1358,21 @@ def run_all_regions_theme(theme: str, strict: bool = False):
     regions = run_coro(_get_regions())
     # Порядок регионов фиксируем по коду: слоты тогда не прыгают день ото дня.
     regions = sorted(regions)
+    # Адаптивный пилот: эти регионы тему ведёт диспетчер, статическая волна их
+    # не трогает — иначе один слот публиковался бы дважды.
+    try:
+        from modules.adaptive_schedule import adaptive_excluded_regions
+
+        excluded = adaptive_excluded_regions(theme)
+        if excluded:
+            regions = [rc for rc in regions if rc not in excluded]
+            logger.info(
+                "волна %s: адаптивный пилот исключает регионы %s",
+                theme,
+                ", ".join(sorted(excluded)),
+            )
+    except Exception:  # noqa: BLE001 — выключение пилота не должно ронять волну
+        logger.warning("adaptive schedule exclusion failed", exc_info=True)
     spread = _wave_region_spread_seconds()
     results = []
     total = len(regions)

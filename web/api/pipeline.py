@@ -83,7 +83,16 @@ async def _region_counts(db: AsyncSession, pairs: List[tuple[str, bool]]) -> Dic
     for theme, strict in pairs:
         key = region_key(theme, strict)
         try:
-            counts[key] = len(await select_regions(db, theme=theme, strict=strict))
+            regs = await select_regions(db, theme=theme, strict=strict)
+            try:
+                from modules.adaptive_schedule import adaptive_excluded_regions
+
+                excluded = adaptive_excluded_regions(theme)
+                if excluded:
+                    regs = [rc for rc in regs if rc not in excluded]
+            except Exception:  # noqa: BLE001 — счётчик карты не должен падать
+                pass
+            counts[key] = len(regs)
         except Exception:  # noqa: BLE001 — одна тема не должна ломать карту
             logger.warning(
                 "pipeline map: отбор регионов для темы %s (strict=%s) не удался",
