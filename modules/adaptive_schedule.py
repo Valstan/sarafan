@@ -90,7 +90,9 @@ def adaptive_themes() -> List[str]:
 
 
 def adaptive_lookback_days() -> int:
-    return max(1, _env_int("ADAPTIVE_SCHEDULE_LOOKBACK_DAYS", 30))
+    # Окно совпадает со сбором метрик (``published_metrics`` по умолчанию 14
+    # дней): иначе план объявляет 30 дней, а данные есть только за 14.
+    return max(1, _env_int("ADAPTIVE_SCHEDULE_LOOKBACK_DAYS", 14))
 
 
 def adaptive_top_hours() -> int:
@@ -238,7 +240,7 @@ async def compute_plans(
     min_samples = min_samples if min_samples is not None else adaptive_min_samples()
     min_total = min_total if min_total is not None else adaptive_min_total()
     minute = minute if minute is not None else adaptive_minute()
-    themes = list(themes or adaptive_themes())
+    themes = list(themes) if themes is not None else adaptive_themes()
 
     if regions is None:
         region_rows = (
@@ -475,7 +477,13 @@ async def plan_summary(session, *, pilot_only: bool = True) -> List[Dict[str, An
     out: List[Dict[str, Any]] = []
     for (region_code, theme), items in sorted(grouped.items()):
         samples = sum(int(x.samples or 0) for x in items)
-        source = "metrics" if any(x.source == "metrics" for x in items) else "default"
+        sources = {x.source for x in items}
+        if sources == {"metrics"}:
+            source = "metrics"
+        elif sources == {"default"}:
+            source = "default"
+        else:
+            source = "mixed"
         computed = [x.computed_at for x in items if x.computed_at]
         out.append(
             {

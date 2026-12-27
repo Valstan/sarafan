@@ -175,6 +175,9 @@ def test_theme_without_publications_has_no_cost_per_post():
 
 def test_task_and_map_use_the_same_region_selector(monkeypatch):
     """Таск волны обязан брать регионы общим отбором, а не своей копией SQL."""
+    # Тест про общий селектор, а не про адаптивный пилот: выключаем его, иначе
+    # глобальный env стенда исключит mi и сломает ожидание.
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_ENABLED", "0")
     seen = {}
 
     async def fake_select(session, *, theme, strict=False):

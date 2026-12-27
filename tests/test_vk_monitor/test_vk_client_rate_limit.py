@@ -51,8 +51,11 @@ def _make_client(token="token-A", interval=0.05):
     return c
 
 
-def test_single_call_does_not_sleep():
+def test_single_call_does_not_sleep(monkeypatch):
     """First call ever to a token must not block (no prior state)."""
+    # Замер — про лимитер, а не про холодный Redis/импорт в record_call:
+    # без этой изоляции первый вызов на пустом процессе даёт секунды.
+    monkeypatch.setattr("modules.vk_monitor.vk_client.record_call", lambda *a, **k: None)
     client = _make_client()
     t0 = time.monotonic()
     client._enforce_rate_limit()
