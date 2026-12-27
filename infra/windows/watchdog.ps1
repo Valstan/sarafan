@@ -52,7 +52,11 @@ param(
     [int]$WaitSeconds = 90,
     # Пауза между попытками по одному юниту (секунды): не даём долбить юнит,
     # который не поднимается.
-    [int]$CooldownSeconds = 600
+    [int]$CooldownSeconds = 600,
+    # Игнорировать паузу между попытками. Ручной «подъём всего сейчас»
+    # (`start-all.ps1`) не должен ждать 10 минут после прошлой неудачной
+    # попытки — человек уже посмотрел и хочет повторить.
+    [switch]$Force
 )
 
 Set-StrictMode -Version Latest
@@ -113,7 +117,11 @@ try {
     #          beat'а иначе блокирует старт: «Pidfile already exists»).
     # Opt    — юнит необязательный: его падение не делает прогон красным.
     $units = @(
-        @{ Task = "setka-postgres"; Proc = "postgres\.exe.*pgdata"; Port = 5433; Logon = $false; Deps = @(); Stale = @(); Opt = $false },
+        # PostgreSQL — Interactive, а не S4U: S4U-вход администратора даёт
+        # elevated-токен, а postgres под администратором не стартует (см.
+        # register-scheduled-tasks.ps1). Сторож не должен пытаться поднять его
+        # без интерактивной сессии владельца.
+        @{ Task = "setka-postgres"; Proc = "postgres\.exe.*pgdata"; Port = 5433; Logon = $true; Deps = @(); Stale = @(); Opt = $false },
         @{ Task = "setka-redis"; Proc = "redis-server\.exe|RedisService\.exe"; Port = 6379; Logon = $false; Deps = @(); Stale = @(); Opt = $false },
         @{ Task = "setka"; Proc = "uvicorn\s+main:app"; Port = 8000; Logon = $false; Deps = @("setka-postgres"); Stale = @(); Opt = $false },
         @{ Task = "setka-celery-worker"; Proc = "celery_app\s+worker.*--queues=celery(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
@@ -326,6 +334,7 @@ try {
 
     function Test-Cooldown {
         param([string]$UnitName)
+        if ($Force) { return $false }
         $lastTry = Get-StateValue -UnitName $UnitName -Key "LastTry"
         if (-not $lastTry) { return $false }
         try {

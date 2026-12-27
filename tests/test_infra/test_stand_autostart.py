@@ -10,6 +10,8 @@
 1. **Юниты, нужные живому сайту, помечены `NoLogin`.** Веб, туннель и Redis:
    без них публичная витрина не отвечает. Воркеры и beat — остаются на
    «при входе в систему» (им нужна интерактивная сессия для CLI-движка).
+   **PostgreSQL тоже Interactive:** S4U-вход администратора даёт
+   elevated-токен, а postgres под администратором не стартует.
 
 2. **Для `NoLogin` — триггер «при старте системы» и вход S4U.** S4U не
    сохраняет пароль владельца в задаче (в отличие от «Выполнять независимо
@@ -34,6 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REGISTER = REPO_ROOT / "infra" / "windows" / "register-scheduled-tasks.ps1"
 STOP_SCRIPT = REPO_ROOT / "infra" / "windows" / "stop-unit.ps1"
 START_REDIS = REPO_ROOT / "infra" / "windows" / "start-redis.ps1"
+START_ALL = REPO_ROOT / "infra" / "windows" / "start-all.ps1"
+WATCHDOG = REPO_ROOT / "infra" / "windows" / "watchdog.ps1"
 
 #: Юниты, без которых публичный сайт не живёт: веб отдаёт страницу, туннель
 #: выводит её в интернет, Redis — общий кеш и брокер.
@@ -41,6 +45,7 @@ NO_LOGIN_UNITS = ("setka", "setka-public-tunnel", "setka-redis")
 
 #: Юниты, которым нужна интерактивная сессия (CLI-движок MiniMax и прочее).
 LOGIN_UNITS = (
+    "setka-postgres",
     "setka-celery-worker",
     "setka-celery-worker-wave",
     "setka-celery-beat",
@@ -76,6 +81,30 @@ class TestNoLoginUnits:
                 f"{name}: перевод на S4U без отдельного решения владельца — "
                 "CLI-движок и консольные инструменты ждут интерактивную сессию"
             )
+
+    def test_postgres_is_not_s4u(self) -> None:
+        """PostgreSQL не стартует под S4U: админ-токен → отказ.
+
+        Живой факт 26–27.12.2026: задача `setka-postgres` была S4U и
+        падала с «Запускать PostgreSQL под именем пользователя с правами
+        администратора не разрешается»; база держалась сиротой и упала.
+        """
+        assert "NoLogin" not in _unit_block("setka-postgres")
+        text = _text(WATCHDOG)
+        m = re.search(r'Task\s*=\s*"setka-postgres"[^\n]*', text)
+        assert m, "watchdog.ps1: нет строки юнита setka-postgres"
+        assert "Logon = $true" in m.group(0), (
+            "watchdog.ps1: PostgreSQL должен считаться интерактивным юнитом — "
+            "иначе сторож будет поднимать его без сессии владельца"
+        )
+
+    def test_start_all_reuses_watchdog_force(self) -> None:
+        """Ручной подъём всего без перезагрузки — обёртка над сторожем."""
+        text = _text(START_ALL)
+        assert "watchdog.ps1" in text and "-Force" in text, (
+            "start-all.ps1: должен вызывать watchdog.ps1 -Force, чтобы "
+            "обходить паузу после прошлой неудачной попытки"
+        )
 
     def test_nologin_branch_uses_boot_trigger_and_s4u(self) -> None:
         text = _text(REGISTER)
