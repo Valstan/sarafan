@@ -46,6 +46,15 @@ $repoRoot = Get-StandRepoRoot
 # «при старте системы», а вход — S4U (без сохранения пароля учётной записи в
 # задаче; право «Log on as a batch job» у группы Users на машине есть).
 #
+# ⚠️ **PostgreSQL — исключение из `NoLogin`.** S4U-вход администратора даёт
+# elevated-токен (без UAC-разделения), а PostgreSQL отказывается работать под
+# администратором: `logs\pg-stand.log` → «Запускать PostgreSQL под именем
+# пользователя с правами администратора не разрешается». Поэтому
+# `setka-postgres` — Interactive, как воркеры. Публикация всё равно начинается
+# только после входа владельца (воркеры и beat — Interactive), так что
+# отдельный автозапуск БД без входа смысла не добавляет. Для настоящего
+# no-login нужен отдельный non-admin пользователь — это отдельное решение.
+#
 # Почему не все юниты такие: воркеры и beat поднимают CLI-движок MiniMax и
 # прочие консольные инструменты, которым нужна интерактивная сессия; их
 # перевод на S4U — отдельное решение владельца (см. PENDING). Юниты без
@@ -61,7 +70,7 @@ $units = @(
     # из сессии агента база остаётся дочерним процессом этой сессии и умирает
     # вместе с ней (Windows сносит дерево процессов: 0xC0000142). Под
     # планировщиком база живёт своей жизнью.
-    @{ Name = "setka-postgres"; Script = "start-postgres.ps1"; Description = "SETKA PostgreSQL (боевая база, порт 5433)"; NoEnv = $true; NoLogin = $true },
+    @{ Name = "setka-postgres"; Script = "start-postgres.ps1"; Description = "SETKA PostgreSQL (боевая база, порт 5433)"; NoEnv = $true },
     @{ Name = "setka"; Script = "start-web.ps1"; Description = "SETKA FastAPI (веб-интерфейс)"; NoLogin = $true },
     @{ Name = "setka-celery-worker"; Script = "start-worker.ps1"; Description = "SETKA Celery Worker (очередь celery)" },
     @{ Name = "setka-celery-worker-wave"; Script = "start-wave-worker.ps1"; Description = "SETKA Celery Worker (очереди wave,digest)" },

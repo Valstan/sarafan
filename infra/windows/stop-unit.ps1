@@ -319,7 +319,7 @@ function Stop-UnitProcesses {
     }
     if ($left.Count -gt 0) {
         Write-Host ("[{0}] НЕ СНЯТЫ: {1}" -f $Task, (($left.ProcessId) -join ", "))
-        Write-Host "  Если это юнит, живущий в сессии 0 (S4U: веб, PostgreSQL, Redis, туннель),"
+        Write-Host "  Если это юнит, живущий в сессии 0 (S4U: веб, Redis, туннель),"
         Write-Host "  его нельзя снять из не-повышенной сессии — Access denied."
         Write-Host "  Снимите его из повышенного PowerShell: taskkill /PID <pid> /F"
         return $failed

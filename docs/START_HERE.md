@@ -87,6 +87,12 @@ Swagger: `http://127.0.0.1:8000/docs`
 powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName setka -Start
 ```
 
+Поднять всё, что не живёт, **без перезагрузки** (живые юниты не трогает):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File infra\windows\start-all.ps1
+```
+
 > ⚠️ **`Stop-ScheduledTask` + `Start-ScheduledTask` НЕ перезапускают юнит — они
 > его размножают** (останавливается только верхушка цепочки, python-потомок
 > переживает её сиротой; замер 26.11: 11 веб-экземпляров за вечер — P255).
