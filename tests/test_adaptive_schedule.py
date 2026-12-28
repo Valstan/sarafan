@@ -9,7 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from database.connection import Base
-from database.models_extended import AdaptiveSchedulePlan, PublishedPost, PublishedPostMetrics
+from database.models_extended import (
+    AdaptiveSchedulePlan,
+    ParsingStats,
+    PublishedPost,
+    PublishedPostMetrics,
+)
 from modules import adaptive_schedule as sched
 from modules.published_metrics import parse_published_url
 
@@ -195,4 +200,85 @@ async def test_compute_plans_uses_msk_hour_and_dedupes_url():
             (10, "metrics", 2),
         ]
 
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_retries_after_idempotency_key_expires(monkeypatch):
+    """Застрявший ключ не должен съедать слот целиком (P306).
+
+    Первый тик видит ключ и пропускает слот; после истечения TTL следующий
+    тик в том же окне обязан поставить волну.
+    """
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_ENABLED", "1")
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_REGIONS", "mi")
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_THEMES", "novost")
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 12, 28, 8, 40, 0)  # 11:40 MSK
+
+    monkeypatch.setattr(sched, "datetime", _FrozenDateTime)
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    tables = [AdaptiveSchedulePlan.__table__, ParsingStats.__table__]
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    calls = []
+
+    class _FakeTask:
+        @staticmethod
+        def apply_async(*args, **kwargs):
+            calls.append((args, kwargs))
+
+    import tasks.parsing_scheduler_tasks as pst
+
+    monkeypatch.setattr(pst, "parse_and_publish_theme", _FakeTask)
+    monkeypatch.setattr("config.runtime.get_wave_queue", lambda: "wave")
+
+    class _FakeRedis:
+        def __init__(self, exists: bool):
+            self.exists = exists
+
+        async def set(self, key, value, nx=False, ex=None):
+            if self.exists:
+                return False
+            self.exists = True
+            return True
+
+        async def aclose(self):
+            return None
+
+    state = {"exists": True}
+    monkeypatch.setattr(sched, "_async_redis_client", lambda: _FakeRedis(state["exists"]))
+
+    async with maker() as session:
+        session.add(
+            AdaptiveSchedulePlan(
+                region_code="mi",
+                theme="novost",
+                hour=11,
+                minute=40,
+                score=100.0,
+                samples=2,
+                source="metrics",
+            )
+        )
+        await session.commit()
+
+        first = await sched.dispatch_due_waves(session)
+        state["exists"] = False  # TTL истёк
+        second = await sched.dispatch_due_waves(session)
+
+    assert first["dispatched"] == []
+    assert first["skipped"] == [
+        {"region_code": "mi", "theme": "novost", "reason": "already_dispatched"}
+    ]
+    assert second["dispatched"] == [
+        {"region_code": "mi", "theme": "novost", "hour": 11, "minute": 40}
+    ]
+    assert len(calls) == 1
     await engine.dispose()

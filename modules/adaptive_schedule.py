@@ -44,6 +44,12 @@ DEFAULT_HOURS: Dict[str, List[int]] = {
 #: Окно, в котором диспетчер считает слот наступившим (минуты).
 DISPATCH_WINDOW_MINUTES = 15
 
+#: Жизнь ключа идемпотентности слота (секунды). Ключ существует внутри окна
+#: слота, но не дольше: 28.12 застрявший ключ на 2 часа съел весь слот 11:40
+#: (P306). Пять минут — один пропущенный тик, после него диспетчер повторит
+#: попытку в пределах ``DISPATCH_WINDOW_MINUTES``.
+DISPATCH_KEY_TTL_SECONDS = 300
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = (os.getenv(name) or "").strip().lower()
@@ -421,7 +427,7 @@ async def dispatch_due_waves(session) -> Dict[str, Any]:
                 f"setka:adaptive:dispatch:{plan.region_code}:{plan.theme}:"
                 f"{now_msk.strftime('%Y-%m-%d-%H')}"
             )
-            if not await client.set(key, "1", nx=True, ex=7200):
+            if not await client.set(key, "1", nx=True, ex=DISPATCH_KEY_TTL_SECONDS):
                 skipped.append(
                     {
                         "region_code": plan.region_code,
