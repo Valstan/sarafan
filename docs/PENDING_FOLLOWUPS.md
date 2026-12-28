@@ -143,6 +143,7 @@
 
 ## 🟡 Техдолги
 
+- **P305** [🟡 Единый список тем: пайплайн и модули держат legacy-ключи](pending/P305-edinyy-spisok-tem.md) · `⏱ 2026-12-28 · snooze 0 · fresh`
 - **P303** [🟡 UI «Расписание» не управляет волнами: publish_schedules не читает ни один таск](pending/P303-ui-raspisanie-ne-upravlyaet-volnami.md) · `⏱ 2026-12-27 · snooze 0 · fresh`
 - **P300** [🟡 ЗЕРНО: микросеть сортировки готова, но живёт в тени — обучение на боевой машине и режим ввода за решением владельца](pending/P300-zerne-mikroset-sortirovki-zhivet-v-teni.md) · `⏱ 2026-12-21 · snooze 0 · fresh`
 - **P298** [🟡 Веса сигналов разбора настроены на типовых текстах, а не на живой очереди](pending/P298-vesa-signalov-razbora-nastroit-na-tipovyh-tekstah.md) · `⏱ 2026-12-18 · snooze 0 · fresh`
