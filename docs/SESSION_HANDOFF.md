@@ -5,7 +5,7 @@
 **Status:** ACTIVE
 **Updated:** 2026-12-28
 **Branch:** `main`
-**Last release in prod:** `5136b7a` — аудит адаптивного расписания (PR #1462); beat/воркеры/веб перезапущены 28.12 00:18–00:19, health `healthy`
+**Last release in prod:** `4b4fbcc` — TTL ключа идемпотентности адаптивного диспетчера (P306, PR #1468); `setka-celery-worker` перезапущен 28.12 15:59, smoke OK, health `healthy`
 
 ---
 
@@ -16,7 +16,7 @@
 ## Следующий шаг
 
 1. Наблюдать охваты в `/publications` (карта + блок «Адаптивное расписание») и `adaptive_schedule_plans`; следующий слот — 18:40, после него пересчёт плана 03:35 29.12. Дефект диспетчера — **P306**.
-2. 28.12 к `main` слиты docs-PR: #1464 (канон о записи в чужой репо), #1465 (Q4 gateway-ключи), #1466 (план единого списка тем, P305); ack-письма в brain отправлены.
+2. 28.12 к `main` слиты: #1464 (канон о записи в чужой репо), #1465 (Q4 gateway-ключи), #1466 (план единого списка тем, P305), #1467 (наблюдения пилота, P306), #1468 (TTL ключа диспетчера); ack-письма в brain отправлены.
 3. Решить, расширять ли `ADAPTIVE_SCHEDULE_REGIONS/THEMES` или откатить пилот (env-флаги в `config/local-stand.env`).
 4. **ZernoSP:** следующее плановое переобучение **03.01.2027 04:50**; проверить `logs/zerne_retrain_report.json`, `model.zrn.bak`; решить 85,1% vs word2vec/ансамбль/чистка меток, порог 0.5 п.п.
 5. **Блокер:** пул MiniMax исчерпан (токены истекли 23.12, 0 очков) — classifier headless/rewriter на `http_402`; нужны действия владельца (P295/P296).
@@ -24,9 +24,9 @@
 ## Контекст
 
 - **План:** нет активного плана; решения — P300, P304, ADR-0034.
-- **Связанные коммиты:** `5136b7a` (#1462 — аудит адаптивного расписания), `7734560` (#1461 — адаптивное расписание), `c5c8bfc` (#1460 — медиа-посты без текста + карта выходов), `49bfffd` (#1459 — P274 закрыт), `3554f8b` (#1458 — PostgreSQL Interactive + start-all).
+- **Связанные коммиты:** `4b4fbcc` (#1468 — TTL ключа диспетчера), `0ec51f1` (#1467 — наблюдения и P306), `5136b7a` (#1462 — аудит адаптивного расписания), `7734560` (#1461 — адаптивное расписание), `c5c8bfc` (#1460 — медиа-посты без текста + карта выходов), `49bfffd` (#1459 — P274 закрыт), `3554f8b` (#1458 — PostgreSQL Interactive + start-all).
 - **Прод:** локальная машина владельца. `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready (периодическая). `health/full` — `healthy`; очереди 0.
-- **Тесты:** полный `pytest tests/ -q` — 5928 passed, 37 skipped, 1 known fail (`test_local_engine.py`, WSL); CI `test (3.12)` зелёный; pre-commit зелёный.
+- **Тесты:** полный `pytest tests/ -q` — 5929 passed, 37 skipped, 1 known fail (`test_local_engine.py`, WSL); CI `test (3.12)` зелёный; pre-commit зелёный.
 - **Открытых PR:** нет.
 
 ## Failed approaches (этой нитки)
