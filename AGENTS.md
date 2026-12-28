@@ -52,7 +52,7 @@
 
 ## Интеграция с brain_matrica
 
-SETKA управляется meta-репо [brain_matrica](../brain_matrica/) (стратегический hub для всех проектов @valstan). Связь — **асимметричная**: каждая сторона пишет **только в свой репо** ([ADR-0001 v3](../brain_matrica/adr/0001-brain-projects-mailboxes.md) от 2026-05-23). **При старте сессии синхронизировать (`fetch`/`pull --ff-only`) можно ТОЛЬКО свой репо SETKA.** Соседние репо, включая `brain_matrica`, — **только чтение, без каких-либо синхронизирующих команд** (`fetch`, `pull`, `checkout` запрещены): проект или Мозг могут одновременно работать в локальной копии, в т.ч. иметь ещё не запушенные письма. Входящий mailbox читается **из двух каналов**: локально + GitHub API (`main` того же проекта) без clone/fetch/pull.
+SETKA управляется meta-репо [brain_matrica](../brain_matrica/) (стратегический hub для всех проектов @valstan). Связь — **асимметричная**: по умолчанию каждая сторона пишет **только в свой репо** ([ADR-0001 v3](../brain_matrica/adr/0001-brain-projects-mailboxes.md) от 2026-05-23); запись в чужой репо — только по явной заявке проекта/сессии-владельца и только удалённо (ветка + PR, без коммитов в `main`), а локальная копия чужого репо остаётся read-only ([ADR-0014](../brain_matrica/adr/0014-write-to-a-foreign-repo-on-request-remotely.md)). **При старте сессии синхронизировать (`fetch`/`pull --ff-only`) можно ТОЛЬКО свой репо SETKA.** Соседние репо, включая `brain_matrica`, — **только чтение, без каких-либо синхронизирующих команд** (`fetch`, `pull`, `checkout` запрещены): проект или Мозг могут одновременно работать в локальной копии, в т.ч. иметь ещё не запушенные письма. Входящий mailbox читается **из двух каналов**: локально + GitHub API (`main` того же проекта) без clone/fetch/pull.
 
 | Направление | Кто пишет | Куда | Кто читает |
 |---|---|---|---|
@@ -64,7 +64,7 @@ SETKA управляется meta-репо [brain_matrica](../brain_matrica/) (�
 | Протокол mailbox | [ADR-0001 v3](../brain_matrica/adr/0001-brain-projects-mailboxes.md) (асимметричная схема; `compliance` field: `suggest`/`recommend`/`mandate` = MAY/SHOULD/MUST по RFC 2119) |
 | PR-only flow | [ADR-0002](../brain_matrica/adr/0002-pr-only-flow-no-direct-push.md) — direct push в `main` запрещён, кроме hot-fix аварии |
 | Постулаты | [POSTULATES.md](../brain_matrica/docs/POSTULATES.md) |
-| Запись о setka в brain | [projects/setka.md](../brain_matrica/projects/setka.md) (read-only с моей стороны — пинговать через `mailbox/to-brain/` feedback) |
+| Запись о setka в brain | [projects/setka.md](../brain_matrica/projects/setka.md) (локальная копия read-only; запись — по явной заявке и только удалённо, ветка + PR; почта остаётся каналом по умолчанию) |
 | Свой mailbox | [`mailbox/to-brain/`](mailbox/) (только этот канал для исходящих в brain) |
 
 **Жизненный цикл письма от brain:**
@@ -111,8 +111,9 @@ python ../brain_matrica/.claude/scripts/brain_find.py "слова симптом
 **Что нельзя:**
 
 - ❌ Синхронизировать чужие репо **в любой форме** — `fetch`, `pull`, `checkout`, `reset` в `brain_matrica` или любом sibling-репо запрещены (canon 2026-08-04).
-- ❌ Писать в `brain_matrica/` (ни в `mailboxes/setka/to-brain/`, ни в `.last-seen`, ни в `ARCHIVE/`, ни куда-либо ещё). Доступ — только чтение.
-- ❌ Клонировать `brain_matrica` для записи; ходить в чужие mailbox'ы; удалять архивные письма у brain'а.
+- ❌ Писать в **локальную копию** `brain_matrica/` (ни в `mailboxes/setka/to-brain/`, ни в `.last-seen`, ни в `ARCHIVE/`, ни куда-либо ещё) и коммитить в её `main`. Запись в чужой репо допустима **только** по явной заявке и **только удалённо** — ветка + PR, без коммитов в `main`; локальная копия остаётся read-only ([ADR-0014](../brain_matrica/adr/0014-write-to-a-foreign-repo-on-request-remotely.md)).
+- ❌ Молча писать в чужой репо: заявка должна быть видна обеим сторонам (письмо или PR).
+- ❌ Клонировать `brain_matrica` для локальной записи; ходить в чужие mailbox'ы; удалять архивные письма у brain'а.
 - ❌ Исполнять что-либо на чужом боксе. Соседний репо читаем — соседний сервер трогаем только через его опубликованный HTTP-интерфейс.
 
 ---
