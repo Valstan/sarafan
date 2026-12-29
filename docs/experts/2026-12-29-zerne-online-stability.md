@@ -109,7 +109,7 @@
 
 ## Приёмка
 
-- PR: ветка `fix/zerne-online-stability` · гейт: pre-commit / pytest / CI
+- PR: #1470, ветка `fix/zerne-online-stability` · гейт: pre-commit / pytest / CI
   `test (3.12)`.
 - Что ушло в опыт проекта: ADR-0035, обновление P300.
 - Решение, которое осталось за человеком: подтвердить, что онлайн-обучение
