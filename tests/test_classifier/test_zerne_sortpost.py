@@ -129,8 +129,9 @@ def test_hook_learns_sortpost_with_context(net: ZernoSP, tmp_path: Path, monkeyp
     monkeypatch.setenv("ZERNE_LEARN_ENABLED", "1")
     monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "1")
     target = net.save(tmp_path / "zernosp.zrn")
+    # Учимся на примере, где сеть ошибается: правильный ответ она не переучивает.
     report = learn_from_verdicts(
-        [(PUBLISH_TEXT, "publish", "новости", CONTEXT_MI)],
+        [(DELETE_TEXT, "publish", "новости", CONTEXT_UR)],
         path=target,
     )
     assert report is not None and report["learned"] == 1
@@ -139,17 +140,65 @@ def test_hook_learns_sortpost_with_context(net: ZernoSP, tmp_path: Path, monkeyp
     assert loaded.stats.get("online_learns") == 1
 
 
+def test_hook_skips_correct_prediction(net: ZernoSP, tmp_path: Path, monkeypatch):
+    """Линейная голова не переучивается на то, что уже угадала."""
+    from modules.classifier.zerne.hook import learn_from_verdicts
+
+    monkeypatch.setenv("ZERNE_LEARN_ENABLED", "1")
+    monkeypatch.setenv("ZERNE_ONLINE_LEARN_ENABLED", "1")
+    target = net.save(tmp_path / "zernosp.zrn")
+    report = learn_from_verdicts(
+        [(PUBLISH_TEXT, "publish", "новости", CONTEXT_MI)],
+        path=target,
+    )
+    assert report is None
+    loaded = ZernoSP.load(target)
+    assert not loaded.stats.get("online_learns")
+
+
+def test_online_learning_rate_is_small_and_configurable(monkeypatch):
+    from modules.classifier.zerne import hook
+
+    monkeypatch.delenv("ZERNE_ONLINE_LR", raising=False)
+    assert hook._online_learning_rate() == hook.ONLINE_LEARNING_RATE
+    assert hook.ONLINE_LEARNING_RATE <= 0.01
+    monkeypatch.setenv("ZERNE_ONLINE_LR", "0.005")
+    assert hook._online_learning_rate() == 0.005
+    monkeypatch.setenv("ZERNE_ONLINE_LR", "abc")
+    assert hook._online_learning_rate() == hook.ONLINE_LEARNING_RATE
+
+
 def test_hook_reaction_accepts_context(net: ZernoSP, tmp_path: Path, monkeypatch):
     from modules.classifier.zerne.hook import learn_from_reaction
 
     monkeypatch.setenv("ZERNE_LEARN_ENABLED", "1")
     target = net.save(tmp_path / "zernosp.zrn")
     report = learn_from_reaction(
-        text=PUBLISH_TEXT,
+        text=DELETE_TEXT,
         verdict_type="action",
         outcome="correct",
         operator_value="publish",
-        context=CONTEXT_MI,
+        context=CONTEXT_UR,
         path=target,
     )
     assert report is not None
+
+
+def test_evaluate_baseline_scores_old_model_on_same_holdout(net: ZernoSP, tmp_path: Path):
+    from modules.classifier.zerne.corpus import LabeledPost
+    from scripts.zerne_train import evaluate_baseline
+
+    target = net.save(tmp_path / "base.zrn")
+    posts = [
+        LabeledPost(
+            lip="100_1",
+            text=PUBLISH_TEXT,
+            action="publish",
+            theme="новости",
+            region_code="mi",
+        ),
+        LabeledPost(lip="200_1", text=DELETE_TEXT, action="delete", region_code="ur"),
+    ]
+    report = evaluate_baseline(target, posts)
+    assert report["action"]["total"] == 2
+    assert report["action"]["accuracy_all"] == 1.0

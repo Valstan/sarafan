@@ -140,5 +140,7 @@
 - [ADR-0031](0031-zerne-mikroset-sortirovki-postov.md) — исходная ЗЕРНО.
 - [ADR-0032](0032-zerne-peresborka-normirovannyy-podyom.md) — нормированный подъём.
 - [ADR-0033](0033-zerne-lineynaya-mikroset-plato-kachestva.md) — линейная ЗЕРНО и плато.
+- [ADR-0035](0035-zerne-online-learning-mistakes.md) — онлайн-обучение только на
+  ошибке, надёжность недельного переобучения.
 - [P300](../pending/P300-zerne-mikroset-sortirovki-zhivet-v-teni.md) — режим ввода.
 - `modules/classifier/zerne/sortpost.py`, `scripts/zerne_train.py`.

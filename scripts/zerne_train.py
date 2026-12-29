@@ -27,13 +27,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import random
 import re
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
@@ -249,28 +250,78 @@ def evaluate_theme(net: Zerne, posts: Sequence[LabeledPost]) -> Dict[str, Any]:
     }
 
 
+def evaluate_baseline(path: Path, posts: Sequence[LabeledPost]) -> Dict[str, Any]:
+    """Замерить прежнюю модель на том же holdout — честное сравнение перед подменой.
+
+    Хранимая в модели ``accuracy_all_action`` посчитана на своём (более старом)
+    окне проверки; сравнивать её с новой цифрой на новом окне — значит решать
+    судьбу модели по разным задачам. Поэтому прежнюю модель гоняем по тем же
+    постам, что и новую.
+    """
+    net = ZernoSP.load(Path(path))
+    if net is None:
+        return {}
+    return {
+        "path": str(path),
+        "action": evaluate_action(net, posts),
+        "theme": evaluate_theme(net, posts),
+    }
+
+
+async def _load_corpus(
+    args: argparse.Namespace,
+) -> Tuple[set, List[LabeledPost], Dict[str, List[str]], Dict[str, Dict[str, Any]]]:
+    """Прочитать корпус из БД с повторами.
+
+    Ночное переобучение не должно молча пропадать из-за того, что PostgreSQL
+    ещё поднимается: 27.12.2026 первый же запрос упал ``ConnectionRefusedError``,
+    и недельное обучение не состоялось. Повторы ограничены; если БД так и не
+    ответила — падаем с явным сообщением, а не рисуем «готово».
+    """
+    from sqlalchemy.exc import InterfaceError, OperationalError
+
+    import database.models  # noqa: F401,E402
+    from database.connection import AsyncSessionLocal
+
+    attempts = max(1, int(os.getenv("ZERNE_DB_ATTEMPTS", "6")))
+    delay = max(0.0, float(os.getenv("ZERNE_DB_DELAY_SECONDS", "10")))
+    last_error: Optional[BaseException] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            async with AsyncSessionLocal() as session:
+                themes = await fetch_canonical_themes(session)
+                if args.themes:
+                    themes = {name.strip() for name in args.themes.split(",") if name.strip()}
+                posts = await fetch_labeled(
+                    session,
+                    limit=args.limit,
+                    themes=themes or None,
+                    operator_only=args.operator_only,
+                )
+                owner_meta = await fetch_owner_metadata(session)
+                region_meta = await fetch_region_metadata(session)
+            return themes, posts, owner_meta, region_meta
+        except (OperationalError, InterfaceError, OSError) as exc:
+            last_error = exc
+            if attempt >= attempts:
+                break
+            print(
+                f"ЗЕРНО: БД недоступна (попытка {attempt}/{attempts}): "
+                f"{type(exc).__name__}: {exc}; повтор через {delay:.0f} с",
+                flush=True,
+            )
+            await asyncio.sleep(delay)
+    raise SystemExit(
+        f"ЗЕРНО: БД недоступна после {attempts} попыток: "
+        f"{type(last_error).__name__ if last_error else '?'}: {last_error}"
+    )
+
+
 async def train(args: argparse.Namespace) -> Dict[str, Any]:
     """Обучить, проверить и (по умолчанию) сохранить модель."""
     load_env_files([Path(args.env_file)])
 
-    # ``database.models`` обязателен до первого запроса: расширенные модели
-    # ссылаются на ``Region`` из ``database.models`` строкой, и без импорта
-    # маппер не находит класс (тот же приём, что в export_training_sample.py).
-    import database.models  # noqa: F401,E402
-    from database.connection import AsyncSessionLocal
-
-    async with AsyncSessionLocal() as session:
-        themes = await fetch_canonical_themes(session)
-        if args.themes:
-            themes = {name.strip() for name in args.themes.split(",") if name.strip()}
-        posts = await fetch_labeled(
-            session,
-            limit=args.limit,
-            themes=themes or None,
-            operator_only=args.operator_only,
-        )
-        owner_meta = await fetch_owner_metadata(session)
-        region_meta = await fetch_region_metadata(session)
+    themes, posts, owner_meta, region_meta = await _load_corpus(args)
     if not posts:
         raise SystemExit(
             "ЗЕРНО: корпус пуст — обучать не на чем. "
@@ -409,6 +460,9 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
 
     action_report = evaluate_action(net, holdout_posts)
     theme_report = evaluate_theme(net, holdout_posts)
+    baseline_report: Dict[str, Any] = {}
+    if args.compare_model:
+        baseline_report = evaluate_baseline(Path(args.compare_model), holdout_posts)
     collisions = (
         {}
         if is_sortpost
@@ -445,6 +499,7 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
         "margin": net.margin,
         "action": action_report,
         "theme": theme_report,
+        "baseline": baseline_report,
         "thresholds": {
             head_name: {name: round(value, 3) for name, value in zip(head.classes, head.thresholds)}
             for head_name, head in net.heads.items()
@@ -675,6 +730,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--themes",
         default="",
         help="новый список тем через запятую (по умолчанию — канонические из БД)",
+    )
+    ap.add_argument(
+        "--compare-model",
+        default="",
+        help="прежняя модель: замерить её на том же holdout для честного сравнения",
     )
     ap.add_argument(
         "--retrain-themes",
