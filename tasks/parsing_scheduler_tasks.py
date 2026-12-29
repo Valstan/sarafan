@@ -576,6 +576,35 @@ def parse_and_publish_theme(
                         before_prepublish,
                     )
 
+            # 5b2. Фильтр ZernoSP (решение владельца 29.12.2026, P300): сеть
+            #      сама убирает посты, которые уверенно считает мусором.
+            #      Гейт ZERNE_FILTER_ENABLED, порог ZERNE_FILTER_THRESHOLD;
+            #      правка оператора publish главнее; fail-open.
+            try:
+                from modules.classifier.zerne.filter import filter_wave_with_zerne
+
+                zerne_blocked = await filter_wave_with_zerne(
+                    session, posts, region_code=region_code
+                )
+                if zerne_blocked:
+                    before_zerne = len(posts)
+                    posts = [p for p in posts if post_lip(p) not in zerne_blocked]
+                    dropped_zerne = before_zerne - len(posts)
+                    if dropped_zerne:
+                        parser_stats["posts_filtered_zerne"] = dropped_zerne
+                        logger.info(
+                            "Фильтр ZernoSP (%s/%s): убрано %d из %d кандидатов",
+                            region_code,
+                            theme,
+                            dropped_zerne,
+                            before_zerne,
+                        )
+            except Exception:  # pragma: no cover - фильтр не валит волну
+                logger.warning(
+                    "Фильтр ZernoSP не отработал — волна идёт как была",
+                    exc_info=True,
+                )
+
             # 5c. Отбор В сводку по меткам (звено 5, шаг 2): в волне остаются
             #     ТОЛЬКО publish-посты; при молчании фильтра — политика
             #     деградации владельца (пропуск волны → алгоритмический
