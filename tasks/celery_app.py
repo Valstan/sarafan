@@ -1283,7 +1283,24 @@ def retrain_zerne():
     new_model = root / "classifier_run" / "zerne" / "model.zernosp.new.zrn"
     report_path = root / "logs" / "zerne_retrain_report.json"
     log_path = root / "logs" / "zerne_retrain.log"
+    status_path = root / "logs" / "zerne_retrain_status.json"
     lock_path = root / "classifier_run" / "zerne" / "retrain.lock"
+
+    def _write_status(**payload: object) -> None:
+        """След последнего запуска для человека: упавшее обучение не должно молчать."""
+        try:
+            status_path.parent.mkdir(parents=True, exist_ok=True)
+            status_path.write_text(
+                json.dumps(
+                    {"at": datetime.now(timezone.utc).isoformat(), **payload},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -1294,8 +1311,10 @@ def retrain_zerne():
                 lock_path.unlink()
                 handle = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             else:
+                _write_status(status="skipped:busy")
                 return {"status": "skipped:busy"}
         except OSError as exc:
+            _write_status(status=f"error:{type(exc).__name__}")
             return {"status": f"error:{type(exc).__name__}"}
     os.close(handle)
     try:
@@ -1313,12 +1332,19 @@ def retrain_zerne():
             "ovr",
             "--operator-weight",
             "2.0",
+            "--compare-model",
+            str(model),
             "--model",
             str(new_model),
             "--report",
             str(report_path),
         ]
         logger.info("ZernoSP retrain: %s", " ".join(command))
+        # Старый отчёт не должен выглядеть отчётом текущего запуска.
+        try:
+            report_path.unlink()
+        except OSError:
+            pass
         started = time.time()
         with log_path.open("w", encoding="utf-8") as log:
             completed = subprocess.run(
@@ -1330,20 +1356,51 @@ def retrain_zerne():
                 check=False,
             )
         if completed.returncode != 0 or not report_path.is_file():
+            tail = ""
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+            except OSError:
+                pass
+            _write_status(
+                status="error:train-failed",
+                returncode=completed.returncode,
+                log_tail=tail,
+            )
+            logger.warning(
+                "ZernoSP retrain: обучение не состоялось (returncode=%s): %s",
+                completed.returncode,
+                tail[-500:],
+            )
             return {"status": "error:train-failed", "returncode": completed.returncode}
         report = json.loads(report_path.read_text(encoding="utf-8"))
         new_accuracy = float((report.get("action") or {}).get("accuracy_all") or 0.0)
         from modules.classifier.zerne.hook import _model_lock, forget_cache
         from modules.classifier.zerne.sortpost import ZernoSP
 
-        old_accuracy = 0.0
-        try:
-            old = ZernoSP.load(model)
-            if old is not None:
-                old_accuracy = float(old.stats.get("accuracy_all_action") or 0.0)
-        except Exception:
-            old_accuracy = 0.0
+        # Сравнивать надо на одном и том же holdout: прежнюю модель скрипт
+        # замерил по тем же постам (--compare-model), а сохранённая статистика
+        # остаётся запасным вариантом.
+        baseline = report.get("baseline") or {}
+        old_accuracy = float((baseline.get("action") or {}).get("accuracy_all") or 0.0)
+        if not old_accuracy:
+            try:
+                old = ZernoSP.load(model)
+                if old is not None:
+                    old_accuracy = float(old.stats.get("accuracy_all_action") or 0.0)
+            except Exception:
+                old_accuracy = 0.0
         if old_accuracy and new_accuracy + 0.005 < old_accuracy:
+            _write_status(
+                status="skipped:regression",
+                new_accuracy=new_accuracy,
+                old_accuracy=old_accuracy,
+            )
+            logger.warning(
+                "ZernoSP retrain: новая модель хуже прежней на том же holdout "
+                "(%.4f < %.4f), подмена отменена",
+                new_accuracy,
+                old_accuracy,
+            )
             return {
                 "status": "skipped:regression",
                 "new_accuracy": new_accuracy,
@@ -1351,6 +1408,7 @@ def retrain_zerne():
             }
         new = ZernoSP.load(new_model)
         if new is None:
+            _write_status(status="error:new-model-unreadable")
             return {"status": "error:new-model-unreadable"}
         new.stats["accuracy_all_action"] = round(new_accuracy, 4)
         new.stats["retrained_at"] = datetime.now(timezone.utc).isoformat()
@@ -1366,15 +1424,24 @@ def retrain_zerne():
             old_accuracy,
             new_accuracy,
         )
+        seconds = round(time.time() - started, 1)
+        _write_status(
+            status="ok",
+            new_accuracy=new_accuracy,
+            old_accuracy=old_accuracy,
+            seconds=seconds,
+        )
         return {
             "status": "ok",
             "new_accuracy": new_accuracy,
             "old_accuracy": old_accuracy,
-            "seconds": round(time.time() - started, 1),
+            "seconds": seconds,
         }
     except subprocess.TimeoutExpired:
+        _write_status(status="error:timeout")
         return {"status": "error:timeout"}
     except Exception as exc:
+        _write_status(status=f"error:{type(exc).__name__}", message=str(exc))
         logger.error("ZernoSP retrain failed: %s", exc, exc_info=True)
         return {"status": f"error:{type(exc).__name__}"}
     finally:

@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import threading
@@ -38,6 +39,14 @@ logger = logging.getLogger(__name__)
 #: Насколько сильнее правка оператора действует на веса, чем подтверждение.
 CORRECTION_STRENGTH = 2
 AGREE_STRENGTH = 1
+
+#: Темп онлайн-дообучения линейных голов (ZernoSP/линейная ЗЕРНО).
+#:
+#: Раньше он был 0.1 (``DEFAULT_LEARNING_RATE``): за 5417 обновлений на потоке
+#: вердиктов 25–27.12.2026 модель ушла с 84,7 % на 81,9 % на одном и том же
+#: holdout (замер 29.12.2026). Поэтому шаг маленький, а обновление идёт только
+#: там, где модель ошиблась (см. ``_learn_needed``).
+ONLINE_LEARNING_RATE = 0.01
 
 #: Кэш открытой модели: путь → (модель, время изменения файла).
 _CACHE: Dict[str, Tuple[Zerne, float]] = {}
@@ -156,6 +165,68 @@ def _label_from(value: Any, fallback: str = "") -> str:
     return fallback
 
 
+def _online_learning_rate() -> float:
+    """Темп онлайн-обучения: ``ZERNE_ONLINE_LR`` или безопасный по умолчанию."""
+    raw = os.getenv("ZERNE_ONLINE_LR", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = 0.0
+        if value > 0:
+            return value
+        logger.warning(
+            "ЗЕРНО: ZERNE_ONLINE_LR=%r — не положительное число, беру %.3f",
+            raw,
+            ONLINE_LEARNING_RATE,
+        )
+    return ONLINE_LEARNING_RATE
+
+
+def _supports_learning_rate(head) -> bool:
+    """Линейная голова принимает темп обучения, счётчиковая — нет."""
+    try:
+        return "learning_rate" in inspect.signature(head.observe).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _predicted_class(head, features) -> str:
+    """Что голова предсказывает сейчас (верхний класс среди активных створок)."""
+    scores = head.scores(features)
+    if not scores:
+        return ""
+    active = head.active() or list(range(len(scores)))
+    best = max(active, key=lambda index: (scores[index], -index))
+    return head.classes[best]
+
+
+def _learn_needed(head, features, label: str) -> bool:
+    """Учить ли пример: счётчиковая голова учится всегда, линейная — на ошибке.
+
+    Счётчиковая голова «учится» подсчётом свидетелей, и пропуск правильных
+    примеров исказил бы её статистику. Линейная голова — SGD: обновление на
+    каждом согласии большим шагом уводило веса в переобучение на свежий поток
+    (замер 29.12.2026: 84,7 % → 81,9 %). Поэтому линейная учится только там,
+    где её текущее предсказание расходится с меткой.
+    """
+    if not _supports_learning_rate(head):
+        return True
+    return _predicted_class(head, features) != label
+
+
+def _observe(head, class_index: int, features, *, weight: float, learning_rate: float) -> int:
+    """Один шаг обучения с учётом того, умеет ли голова принимать темп."""
+    if _supports_learning_rate(head):
+        return head.observe(
+            class_index,
+            features,
+            weight=weight,
+            learning_rate=learning_rate,
+        )
+    return head.observe(class_index, features, weight=weight)
+
+
 def learn_from_reaction(
     *,
     text: str,
@@ -182,6 +253,7 @@ def learn_from_reaction(
         return None
     target = Path(path) if path else _model_path()
     strength = CORRECTION_STRENGTH if outcome == "correct" else AGREE_STRENGTH
+    learning_rate = _online_learning_rate()
     changed = 0
     try:
         with _model_lock(target):
@@ -193,15 +265,28 @@ def learn_from_reaction(
                 if verdict_type == "action":
                     label = _label_from(operator_value) or _label_from(ai_value)
                     head = net.heads[HEAD_ACTION]
-                    if label and label in head.classes:
-                        changed = head.observe(head.classes.index(label), features, weight=strength)
+                    if label and label in head.classes and _learn_needed(head, features, label):
+                        changed = _observe(
+                            head,
+                            head.classes.index(label),
+                            features,
+                            weight=strength,
+                            learning_rate=learning_rate,
+                        )
                 elif verdict_type == "theme":
                     label = _label_from(operator_value) or _label_from(ai_value)
                     if label and label != "мусор" and action == "publish":
                         head = net.heads[HEAD_THEME]
                         if label not in head.classes:
                             net.add_class(HEAD_THEME, label)
-                        changed = head.observe(head.classes.index(label), features, weight=strength)
+                        if _learn_needed(head, features, label):
+                            changed = _observe(
+                                head,
+                                head.classes.index(label),
+                                features,
+                                weight=strength,
+                                learning_rate=learning_rate,
+                            )
             except Exception as exc:  # noqa: BLE001 — хук не имеет права ронять правку
                 logger.warning(
                     "ЗЕРНО: обучение на реакции не удалось: %s: %s", type(exc).__name__, exc
@@ -279,6 +364,7 @@ def learn_from_verdicts(
     if not enabled() or not online_enabled():
         return None
     target = Path(path) if path else _model_path()
+    learning_rate = _online_learning_rate()
     with _LEARN_LOCK:
         try:
             with _model_lock(target):
@@ -288,6 +374,7 @@ def learn_from_verdicts(
                 seen = 0
                 changed = 0
                 skipped_themes = 0
+                skipped_correct = 0
                 action_head = net.heads[HEAD_ACTION]
                 theme_head = net.heads[HEAD_THEME]
                 for sample in samples:
@@ -307,10 +394,17 @@ def learn_from_verdicts(
                     counts = _counts_for(net, body, context)
                     learned_here = False
                     if action in action_head.classes:
-                        changed += action_head.observe(
-                            action_head.classes.index(action), counts, weight=weight
-                        )
-                        learned_here = True
+                        if _learn_needed(action_head, counts, action):
+                            changed += _observe(
+                                action_head,
+                                action_head.classes.index(action),
+                                counts,
+                                weight=weight,
+                                learning_rate=learning_rate,
+                            )
+                            learned_here = True
+                        else:
+                            skipped_correct += 1
                     # Новые темы онлайн не заводим: вердикт большой модели знает
                     # лишь те темы, что есть в словаре, а его опечатки и
                     # неканонические написания — шум («novost», «sport»), который
@@ -318,10 +412,17 @@ def learn_from_verdicts(
                     # заводит человек (правка/росток), а не поток вердиктов.
                     if action == "publish" and theme and theme != "мусор":
                         if theme in theme_head.classes:
-                            changed += theme_head.observe(
-                                theme_head.classes.index(theme), counts, weight=weight
-                            )
-                            learned_here = True
+                            if _learn_needed(theme_head, counts, theme):
+                                changed += _observe(
+                                    theme_head,
+                                    theme_head.classes.index(theme),
+                                    counts,
+                                    weight=weight,
+                                    learning_rate=learning_rate,
+                                )
+                                learned_here = True
+                            else:
+                                skipped_correct += 1
                         else:
                             skipped_themes += 1
                     if learned_here:
@@ -338,6 +439,7 @@ def learn_from_verdicts(
                     "changed": changed,
                     "weight": weight,
                     "skipped_themes": skipped_themes,
+                    "skipped_correct": skipped_correct,
                 }
         except Exception as exc:  # noqa: BLE001 — фон не имеет права ронять запись
             logger.warning(
