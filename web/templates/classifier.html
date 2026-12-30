@@ -167,6 +167,12 @@
                             сначала спорные/неуверенные (ZernoSP)
                         </label>
                     </div>
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" id="cf-cleaning">
+                        <label class="form-check-label small" for="cf-cleaning">
+                            чистка меток (спорные с вердиктом, вся очередь)
+                        </label>
+                    </div>
                 </div>
             </div>
         </div>
@@ -543,8 +549,21 @@ async function loadFeed() {
     const unreacted = document.getElementById("cf-unreacted").checked;
     const grouped = document.getElementById("cf-grouped").checked;
     const prioritize = document.getElementById("cf-zerne")?.checked;
+    const cleaning = document.getElementById("cf-cleaning")?.checked;
     const feed = document.getElementById("cf-feed");
     const empty = document.getElementById("cf-empty");
+
+    if (cleaning) {
+        feed.innerHTML = "";
+        const url = `/api/classifier-review/feed?only_unreviewed=false&limit=60&sort=cleaning`
+            + (region ? `&region=${encodeURIComponent(region)}` : "");
+        const r = await fetch(url);
+        const data = await r.json();
+        empty.classList.toggle("d-none", data.count > 0);
+        if (data.count === 0) { emptyText(empty); }
+        for (const it of data.items) feed.insertAdjacentHTML("beforeend", cardHTML(it));
+        return;
+    }
 
     if (document.getElementById("cf-random").checked) {
         await loadRandomBatch();
@@ -1056,6 +1075,7 @@ document.getElementById("cf-unreacted").addEventListener("change", loadFeed);
 document.getElementById("cf-grouped").addEventListener("change", loadFeed);
 document.getElementById("cf-random").addEventListener("change", loadFeed);
 document.getElementById("cf-zerne").addEventListener("change", loadFeed);
+document.getElementById("cf-cleaning").addEventListener("change", loadFeed);
 document.getElementById("cf-rules-refresh").addEventListener("click", loadRules);
 document.getElementById("cf-rule-add").addEventListener("click", addRule);
 document.getElementById("cf-theme-add-btn").addEventListener("click", addThemeFromEditor);
