@@ -40,6 +40,7 @@ class LabeledPost:
     region_code: str = ""
     created_at: Optional[datetime] = None
     source: str = "ai"  # ai | operator
+    reviewed_at: Optional[datetime] = None
     context: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -173,6 +174,7 @@ async def fetch_labeled(
             ContentClassification.verdict,
             ContentClassification.region_code,
             ContentClassification.created_at,
+            ContentClassification.reviewed_at,
         )
         .where(ContentClassification.post_text.is_not(None))
         .order_by(ContentClassification.created_at.desc())
@@ -182,7 +184,7 @@ async def fetch_labeled(
 
     theme_filter = set(themes) if themes else None
     out: List[LabeledPost] = []
-    for lip, post_text, verdict, region_code, created_at in rows:
+    for lip, post_text, verdict, region_code, created_at, reviewed_at in rows:
         text = (post_text or "").strip()
         if len(text) < MIN_TEXT_CHARS:
             continue
@@ -213,6 +215,7 @@ async def fetch_labeled(
                 region_code=region_code or "",
                 created_at=created_at,
                 source=source,
+                reviewed_at=reviewed_at,
             )
         )
     return out

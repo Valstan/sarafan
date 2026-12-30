@@ -476,7 +476,11 @@ async def review_feed(
     «есть ли реакция» — чтобы пост с частичной правкой (сменил тему, но ещё не
     завершил) оставался в ленте до «Готово» / «Согласен со всем».
     ``sort="zerne"`` — сначала спорные/неуверенные по подсказке ZernoSP.
+    ``sort="cleaning"`` — очередь чистки меток из ``cleaning_queue.json``
+    (спорные вердикты по всему корпусу, а не только последние N).
     """
+    if sort == "cleaning":
+        return await _cleaning_feed(session, region_code=region_code, limit=limit)
     fetch_limit = limit
     if sort == "zerne":
         fetch_limit = min(500, max(limit, limit * 4))
@@ -494,6 +498,40 @@ async def review_feed(
     if sort == "zerne":
         items.sort(key=_zerne_sort_key)
         return items[:limit]
+    return items
+
+
+async def _cleaning_feed(
+    session,
+    *,
+    region_code: Optional[str],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """Очередь чистки меток: посты из ``cleaning_queue.json`` в порядке приоритета."""
+    from modules.classifier.zerne.cleaning import load_queue
+
+    queue = load_queue()
+    lips = [str(item.get("lip") or "") for item in queue if item.get("lip")]
+    if not lips:
+        return []
+    stmt = select(ContentClassification).where(ContentClassification.lip.in_(lips))
+    if region_code:
+        stmt = stmt.where(ContentClassification.region_code == region_code)
+    rows = (await session.execute(stmt)).scalars().all()
+    by_lip = {row.lip: row for row in rows}
+    ordered = [by_lip[lip] for lip in lips if lip in by_lip][:limit]
+    items = await _attach_filter_decision(session, ordered)
+    meta = {str(item.get("lip")): item for item in queue if item.get("lip")}
+    for item in items:
+        entry = meta.get(str(item.get("lip")))
+        if entry:
+            item["cleaning"] = {
+                "score": entry.get("score"),
+                "reason": entry.get("reason"),
+                "label_action": entry.get("label_action"),
+                "zerne_action": entry.get("zerne_action"),
+                "zerne_confidence": entry.get("zerne_confidence"),
+            }
     return items
 
 

@@ -427,3 +427,25 @@ async def test_health_stats_backlog_and_throughput(db_session):
     assert out["verdicts_24h_by_region"] == {"mi": 1}
     assert out["coverage_pct"] == pytest.approx(33.3, abs=0.1)
     assert out["last_verdict_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_review_feed_cleaning_follows_queue_order(db_session, monkeypatch):
+    for lip, action in (("1_10", "delete"), ("1_20", "publish")):
+        await service.record_verdicts(
+            db_session,
+            [
+                ClassifierVerdict(
+                    lip=lip,
+                    theme="новости",
+                    action=action,
+                    region_code="mi",
+                    text=f"текст {lip}",
+                )
+            ],
+        )
+    from modules.classifier.zerne import cleaning
+
+    monkeypatch.setattr(cleaning, "load_queue", lambda *a, **k: [{"lip": "1_20"}, {"lip": "1_10"}])
+    feed = await service.review_feed(db_session, sort="cleaning", limit=10)
+    assert [item["lip"] for item in feed] == ["1_20", "1_10"]
