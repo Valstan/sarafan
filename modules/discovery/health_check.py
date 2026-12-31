@@ -23,7 +23,8 @@ Runs against ``Community.is_active=True`` rows on weekly cadence (Celery beat,
   модель не дёргаем.
 - AI failure (нет API-key, 429, malformed JSON) → `active`, не меняем
   ничего. Лучше промолчать, чем срывать модератора фолз-позитивом.
-- ``changed_category`` ставится только при ``confidence >= 70`` и
+- ``changed_category`` ставится только при ``confidence >= 70`` (для ZernoDC —
+  свой порог ``ZERNE_DISCOVERY_DRIFT_THRESHOLD``, по умолчанию 90) и
   ``ai_cat != community.category`` и ``ai_cat != 'other'``. ``other`` —
   escape hatch в самом promptе, его не считаем за «новую категорию».
 """
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -81,6 +83,19 @@ DEAD_ERROR_CODES = frozenset({15, 18, 100, 203})
 DEFAULT_DORMANT_DAYS = 60
 DEFAULT_POSTS_SAMPLE = 10
 CHANGED_CATEGORY_CONFIDENCE_THRESHOLD = 70
+
+
+def _changed_category_threshold(ai: Dict[str, Any]) -> int:
+    """Порог уверенности для changed_category: у ZernoDC он консервативнее."""
+    if str(ai.get("engine") or "") == "zerne":
+        raw = (os.getenv("ZERNE_DISCOVERY_DRIFT_THRESHOLD") or "90").strip()
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 90
+        return max(0, min(100, value))
+    return CHANGED_CATEGORY_CONFIDENCE_THRESHOLD
+
 
 # Тиры dormant-политики (одобрена brain 2026-06-30): возраст last_post_at
 # первичен, dormant_streak как вторичный сигнал — позже, не сейчас.
@@ -156,7 +171,8 @@ def _extract_last_post_dt(items: list) -> Optional[datetime]:
     return datetime.utcfromtimestamp(max(timestamps))
 
 
-def _collect_post_texts(items: list, limit: int = 5) -> list[str]:
+def _collect_post_texts(items: list, limit: int = 10) -> list[str]:
+    """Тексты последних постов для карточки сообщества."""
     out: list[str] = []
     for it in items[:limit]:
         text = (it.get("text") or "").strip()
@@ -294,7 +310,7 @@ async def collect_community_health_pre_ai(
         )
 
     # ── AI category re-check ──
-    texts = _collect_post_texts(items, limit=5)
+    texts = _collect_post_texts(items, limit=10)
     if not texts:
         # Wall активна, но посты без текста (только медиа/репосты). AI не дёргаем —
         # категоризация по пустым текстам только сожжёт quota.
@@ -356,7 +372,7 @@ def apply_ai_verdict(
         ai_cat
         and ai_cat != "other"
         and ai_cat != current_cat
-        and confidence >= CHANGED_CATEGORY_CONFIDENCE_THRESHOLD
+        and confidence >= _changed_category_threshold(ai)
     )
     if category_drift:
         return CommunityHealth(

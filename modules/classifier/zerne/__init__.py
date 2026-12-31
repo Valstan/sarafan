@@ -15,6 +15,8 @@
 * ``store`` — хранение: один файл, атомарная запись.
 * ``corpus`` — размеченные посты из боевой базы и разделение по времени.
 * ``rating`` — ЗЕРНО-Рейтинг (ZernoR): вторая, ультракомпактная сеть.
+* ``discovery`` — ЗЕРНО-ДисКатегория (ZernoDC): категория сообщества-донора
+  по названию и последним постам (softmax над хешированными признаками).
 * ``hook`` — самообучение на правках оператора и вердиктах большой модели.
 
 **Границы.** Сеть видит только текст. Правила, зависящие от района донора,
@@ -22,6 +24,7 @@
 ничего сама — она либо предлагает сортировку, либо говорит «не знаю».
 """
 
+from modules.classifier.zerne.discovery import ZernoDC
 from modules.classifier.zerne.linear import LinearZerne
 from modules.classifier.zerne.net import (
     HEAD_ACTION,
@@ -57,6 +60,7 @@ __all__ = [
     "LinearZerne",
     "Sprout",
     "Zerne",
+    "ZernoDC",
     "ZernoR",
     "ZernoSP",
     "ZerneStoreError",
