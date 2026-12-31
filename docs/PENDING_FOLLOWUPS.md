@@ -143,6 +143,7 @@
 
 ## 🟡 Техдолги
 
+- **P307** [🟡 `local_status.py`: бэклог постов без вердикта падает на несуществующей `a.created_at`](pending/P307-local-status-posts-without-verdict-created-at.md) · `⏱ 2027-01-01 · snooze 0 · fresh`
 - **P306** [✅ ~~🟡 Адаптивный диспетчер потерял слот 11:40: `already_dispatched` без волны~~ — закрыто в PR #1484: скан вынесен в очередь `ads`](pending/P306-adaptivnyy-dispetcher-poteryal-slot-11-40.md) · `⏱ 2026-12-28 · snooze 0 · closed`
 - **P305** [🟡 Единый список тем: пайплайн и модули держат legacy-ключи](pending/P305-edinyy-spisok-tem.md) · `⏱ 2026-12-28 · snooze 0 · fresh`
 - **P303** [🟡 UI «Расписание» не управляет волнами: publish_schedules не читает ни один таск](pending/P303-ui-raspisanie-ne-upravlyaet-volnami.md) · `⏱ 2026-12-27 · snooze 0 · fresh`
