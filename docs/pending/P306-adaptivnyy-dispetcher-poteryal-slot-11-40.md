@@ -71,6 +71,11 @@ health healthy). Остаётся проверить причину появле
 - Тесты: `test_dispatch_releases_key_when_enqueue_fails` (ключ снят после
   ошибки, повторный тик ставит волну) и проверка WARNING в
   `test_dispatch_retries_after_idempotency_key_expires`.
-- TTL 300 с (PR #1468) оставлен; вынос длинных периодик
-  (`scan_inbound_dm_ads`) из общего owner-loop / отдельная очередь и
-  расширение окна слота — **остаётся открытым**.
+
+## Выкачено 31.12.2026
+
+`46ed79c` (PR #1477) выкачен на боевой контур 31.12 11:45:
+`setka-celery-worker` перезапущен, smoke `mi/novost` OK, health `healthy`.
+TTL 300 с (PR #1468) оставлен; вынос длинных периодик
+(`scan_inbound_dm_ads`) из общего owner-loop / отдельная очередь и
+расширение окна слота — **остаётся открытым**.
