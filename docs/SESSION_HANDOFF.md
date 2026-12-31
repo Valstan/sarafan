@@ -36,6 +36,7 @@
 
 ## Контекст
 
+- **Знание:** `docs/ZERNO.md` — карточка ЗЕРНО (устройство, обучение, режимы, замеры, рецепт своей микросети); письмо в Мозг `mailbox/to-brain/2026-12-31-zerne-knowledge-base.md` (просит занести в библиотеку).
 - **План:** нет активного плана; решения — P300, ADR-0034, ADR-0035, ADR-0038.
 - **Связанные коммиты:** `2d14954` (#1481 — снятие порога min_candidates в режиме ZernoSP), `d9f040e` (#1480, ADR-0038 — ZernoSP-движок, выборочная проверка, дообучение по правкам), `46ed79c` (#1477, P306 — ключ брони снимается при ошибке постановки, WARNING без волны), `7a64bbb` (#1476 — handoff 31.12), `5a43e9a` (#1475 — handoff), `e6fe08f` (#1474, ADR-0037 — чистка меток), `777f6a8` (#1473 — handoff), `0c1c365` (#1472, ADR-0036 — фильтр), `4d83492` (#1471 — handoff), `3aca27d` (#1470, ADR-0035), `5d21ddb` (#1468/P306), `4b4fbcc` (#1468), `0ec51f1` (#1467), `3a2a071` (#1466).
 - **Прод:** локальная машина владельца (эта). 31.12 19:11 после выкатки `7e55562`: `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-celery-worker-ads`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready; `health/full` — `healthy`, БД `healthy`; `celery inspect active_queues` — три узла (`celery@PC79`, `wave@PC79`, `ads@PC79`).
