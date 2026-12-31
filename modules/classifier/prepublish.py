@@ -223,45 +223,57 @@ async def prepublish_candidates(
             # Отбор обязан знать это и не вычитать волну из-под политики деградации.
             return PrepublishResult(blocked=known, engine_state=ENGINE_NOT_CONSULTED_FLOOR)
 
-        # Ключ дотягиваем, но его наличие НЕ решаемо здесь: нет ключа — модель
-        # просто не ответит, и это уже разберётся по её собственному отказу.
-        # Проверять ``ensure_secret`` заранее нельзя: в тестах и в сухом прогоне
-        # модель подставлена заглушкой, и ранняя проверка убила бы вызов.
-        ensure_secret("DEEPSEEK_API_KEY")
+        from modules.classifier.zerne import engine as zerne_engine
 
-        try:
-            postulates = await rules.render_effective_postulates(session)
-        except Exception as e:  # noqa: BLE001 — до движения движка не дошли
-            # Постулаты читаются из БД: сбой тут ничего не говорит о движке.
-            # Приписывать ему молчание нельзя — волна идёт по обычным фильтрам.
-            logger.warning(
-                "classifier prepublish: постулаты не прочитаны (%s) — модель не зовём",
-                e,
-                exc_info=True,
+        if zerne_engine.engine_enabled():
+            # Решение владельца 31.12.2026: всю сортировку ведёт ZernoSP.
+            source = zerne_engine.ENGINE_SOURCE
+            run = await asyncio.to_thread(
+                zerne_engine.classify_posts,
+                fresh,
+                region_code=region_code,
             )
-            return PrepublishResult(blocked=known, engine_state=ENGINE_NOT_CONSULTED_GATE)
+        else:
+            # Ключ дотягиваем, но его наличие НЕ решаемо здесь: нет ключа — модель
+            # просто не ответит, и это уже разберётся по её собственному отказу.
+            # Проверять ``ensure_secret`` заранее нельзя: в тестах и в сухом прогоне
+            # модель подставлена заглушкой, и ранняя проверка убила бы вызов.
+            ensure_secret("DEEPSEEK_API_KEY")
 
-        # ⚠️ **Движок — синхронный, и он уходит в поток.**
-        #
-        # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и по дороге
-        # берёт слот вызова в Redis синхронным клиентом. Из корутины это
-        # означало две блокировки потока петли: connect к Redis с ретраями и
-        # весь вызов CLI. Живой замер P253 (27.11 06:47) снял держателем общего
-        # event-loop именно поток в ``redis/connection.py`` — то есть этот путь
-        # и был виновником «петля занята». Тот же приём, что и в
-        # ``modules/discovery/ai_categorizer.py``: синхронное — в поток.
-        run = await asyncio.to_thread(
-            headless.classify_posts,
-            fresh,
-            postulates=postulates,
-            chunk_size=get_chunk_size_for_engine(),
-            regions_per_chunk=get_headless_regions_per_chunk(),
-            # Волна стоит в единственном слоте воркера: не ответил за короткий
-            # потолок — идём по обычным фильтрам (fail-open, как при отказе чанка).
-            # Потолок — по текущему движку: у MiniMax вызов это запуск
-            # агента-CLI (десятки секунд), общие 40 с его обрывали бы.
-            timeout=get_publish_timeout_for_engine(),
-        )
+            try:
+                postulates = await rules.render_effective_postulates(session)
+            except Exception as e:  # noqa: BLE001 — до движения движка не дошли
+                # Постулаты читаются из БД: сбой тут ничего не говорит о движке.
+                # Приписывать ему молчание нельзя — волна идёт по обычным фильтрам.
+                logger.warning(
+                    "classifier prepublish: постулаты не прочитаны (%s) — модель не зовём",
+                    e,
+                    exc_info=True,
+                )
+                return PrepublishResult(blocked=known, engine_state=ENGINE_NOT_CONSULTED_GATE)
+
+            # ⚠️ **Движок — синхронный, и он уходит в поток.**
+            #
+            # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и по дороге
+            # берёт слот вызова в Redis синхронным клиентом. Из корутины это
+            # означало две блокировки потока петли: connect к Redis с ретраями и
+            # весь вызов CLI. Живой замер P253 (27.11 06:47) снял держателем общего
+            # event-loop именно поток в ``redis/connection.py`` — то есть этот путь
+            # и был виновником «петля занята». Тот же приём, что и в
+            # ``modules/discovery/ai_categorizer.py``: синхронное — в поток.
+            source = "headless"
+            run = await asyncio.to_thread(
+                headless.classify_posts,
+                fresh,
+                postulates=postulates,
+                chunk_size=get_chunk_size_for_engine(),
+                regions_per_chunk=get_headless_regions_per_chunk(),
+                # Волна стоит в единственном слоте воркера: не ответил за короткий
+                # потолок — идём по обычным фильтрам (fail-open, как при отказе чанка).
+                # Потолок — по текущему движку: у MiniMax вызов это запуск
+                # агента-CLI (десятки секунд), общие 40 с его обрывали бы.
+                timeout=get_publish_timeout_for_engine(),
+            )
         if run["failures"]:
             logger.error(
                 "classifier prepublish: %s/%s чанков отказали (%s) — волна %s идёт"
@@ -299,7 +311,7 @@ async def prepublish_candidates(
             )
 
         await service.record_verdicts(
-            session, run["verdicts"], source="headless", region_codes_fallback=[region_code]
+            session, run["verdicts"], source=source, region_codes_fallback=[region_code]
         )
         await session.commit()
 

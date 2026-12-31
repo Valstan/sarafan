@@ -173,6 +173,12 @@
                             чистка меток (спорные с вердиктом, вся очередь)
                         </label>
                     </div>
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" id="cf-zerne-check">
+                        <label class="form-check-label small" for="cf-zerne-check">
+                            проверка ZernoSP (случайная выборка + неуверенные)
+                        </label>
+                    </div>
                 </div>
             </div>
         </div>
@@ -550,12 +556,25 @@ async function loadFeed() {
     const grouped = document.getElementById("cf-grouped").checked;
     const prioritize = document.getElementById("cf-zerne")?.checked;
     const cleaning = document.getElementById("cf-cleaning")?.checked;
+    const zerneCheck = document.getElementById("cf-zerne-check")?.checked;
     const feed = document.getElementById("cf-feed");
     const empty = document.getElementById("cf-empty");
 
     if (cleaning) {
         feed.innerHTML = "";
         const url = `/api/classifier-review/feed?only_unreviewed=false&limit=60&sort=cleaning`
+            + (region ? `&region=${encodeURIComponent(region)}` : "");
+        const r = await fetch(url);
+        const data = await r.json();
+        empty.classList.toggle("d-none", data.count > 0);
+        if (data.count === 0) { emptyText(empty); }
+        for (const it of data.items) feed.insertAdjacentHTML("beforeend", cardHTML(it));
+        return;
+    }
+
+    if (zerneCheck) {
+        feed.innerHTML = "";
+        const url = `/api/classifier-review/feed?only_unreviewed=true&limit=60&sort=zerne_check`
             + (region ? `&region=${encodeURIComponent(region)}` : "");
         const r = await fetch(url);
         const data = await r.json();
@@ -1076,6 +1095,7 @@ document.getElementById("cf-grouped").addEventListener("change", loadFeed);
 document.getElementById("cf-random").addEventListener("change", loadFeed);
 document.getElementById("cf-zerne").addEventListener("change", loadFeed);
 document.getElementById("cf-cleaning").addEventListener("change", loadFeed);
+document.getElementById("cf-zerne-check").addEventListener("change", loadFeed);
 document.getElementById("cf-rules-refresh").addEventListener("click", loadRules);
 document.getElementById("cf-rule-add").addEventListener("click", addRule);
 document.getElementById("cf-theme-add-btn").addEventListener("click", addThemeFromEditor);

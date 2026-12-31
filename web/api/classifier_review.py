@@ -30,7 +30,7 @@ async def feed(
     region: str = Query("", description="код района (опционально)"),
     only_unreviewed: bool = Query(True, description="только неразобранные (не финализированные)"),
     limit: int = Query(50, ge=1, le=200),
-    sort: str = Query("newest", pattern="^(newest|zerne|cleaning)$"),
+    sort: str = Query("newest", pattern="^(newest|zerne|cleaning|zerne_check)$"),
 ):
     """Лента: пост + вердикт нейронки для оператора."""
     async with AsyncSessionLocal() as session:
