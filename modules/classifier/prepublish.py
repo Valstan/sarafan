@@ -209,6 +209,14 @@ async def prepublish_candidates(
         # вызовов из 1319 были ради одного кандидата. Ниже порога — обычные
         # фильтры (та же fail-open политика, что при отказе движка).
         floor = get_prepublish_min_candidates()
+        from modules.classifier.zerne import engine as zerne_engine
+
+        # Порог «звать модель только на пачку» — про стоимость вызова большой
+        # модели. ZernoSP локальная и бесплатная (решение 31.12.2026), поэтому
+        # при ней порог не действует: иначе мелкие волны оставались бы без
+        # вердикта и публиковались по обычным фильтрам.
+        zerne_mode = zerne_engine.engine_enabled()
+        floor = 0 if zerne_mode else floor
         if len(fresh) < floor:
             logger.info(
                 "classifier prepublish: регион=%s кандидатов=%d новых=%d — меньше"
@@ -223,9 +231,7 @@ async def prepublish_candidates(
             # Отбор обязан знать это и не вычитать волну из-под политики деградации.
             return PrepublishResult(blocked=known, engine_state=ENGINE_NOT_CONSULTED_FLOOR)
 
-        from modules.classifier.zerne import engine as zerne_engine
-
-        if zerne_engine.engine_enabled():
+        if zerne_mode:
             # Решение владельца 31.12.2026: всю сортировку ведёт ZernoSP.
             source = zerne_engine.ENGINE_SOURCE
             run = await asyncio.to_thread(
