@@ -133,7 +133,7 @@ ZernoSP порог не действует, добавлен тест
 | `pytest` целевых тестов классификатора | **137 passed** | движок, сторож, prepublish, service, API, фильтр, чистка, selection, enforce |
 | `pytest tests/test_classifier/test_prepublish.py tests/test_classifier/test_zerne_engine.py -q` | **31 passed** | после снятия порога min_candidates в режиме ZernoSP |
 | Полный `pytest tests/ -q` | **5963 passed, 37 skipped, 1 known local fail** | падение — WSL `test_daemon_local_mode_runs_command_without_ssh`, не связано с правкой |
-| Живой стенд после выката | см. приёмку | smoke + health + вердикты source=zerne |
+| Живой стенд после выката | **31.12 14:35–14:43**: воркеры/beat/веб перезапущены, `ZERNE_ENGINE_ENABLED=1`, health 200 `healthy`, smoke OK; первый вердикт `source=zerne` (publish, «кругозор», 56 %); `/api/classifier-review/feed?sort=zerne_check` — 200; `zerne_retrain_watch` в beat, состояние инициализировано (порог 100) | выкатка `2d14954` |
 
 ## Приёмка
 
