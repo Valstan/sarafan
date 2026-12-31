@@ -204,7 +204,7 @@ async def test_compute_plans_uses_msk_hour_and_dedupes_url():
 
 
 @pytest.mark.asyncio
-async def test_dispatch_retries_after_idempotency_key_expires(monkeypatch):
+async def test_dispatch_retries_after_idempotency_key_expires(monkeypatch, caplog):
     """Застрявший ключ не должен съедать слот целиком (P306).
 
     Первый тик видит ключ и пропускает слот; после истечения TTL следующий
@@ -213,6 +213,7 @@ async def test_dispatch_retries_after_idempotency_key_expires(monkeypatch):
     monkeypatch.setenv("ADAPTIVE_SCHEDULE_ENABLED", "1")
     monkeypatch.setenv("ADAPTIVE_SCHEDULE_REGIONS", "mi")
     monkeypatch.setenv("ADAPTIVE_SCHEDULE_THEMES", "novost")
+    caplog.set_level("WARNING", logger="modules.adaptive_schedule")
 
     class _FrozenDateTime(datetime):
         @classmethod
@@ -281,4 +282,93 @@ async def test_dispatch_retries_after_idempotency_key_expires(monkeypatch):
         {"region_code": "mi", "theme": "novost", "hour": 11, "minute": 40}
     ]
     assert len(calls) == 1
+    assert "without a ParsingStats row for hour" in caplog.text
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_releases_key_when_enqueue_fails(monkeypatch):
+    """Ошибка постановки не оставляет бронь без волны (P306)."""
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_ENABLED", "1")
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_REGIONS", "mi")
+    monkeypatch.setenv("ADAPTIVE_SCHEDULE_THEMES", "novost")
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 12, 28, 8, 40, 0)  # 11:40 MSK
+
+    monkeypatch.setattr(sched, "datetime", _FrozenDateTime)
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    tables = [AdaptiveSchedulePlan.__table__, ParsingStats.__table__]
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    calls = []
+
+    class _FlakyTask:
+        @staticmethod
+        def apply_async(*args, **kwargs):
+            calls.append((args, kwargs))
+            if len(calls) == 1:
+                raise RuntimeError("broker unavailable")
+
+    import tasks.parsing_scheduler_tasks as pst
+
+    monkeypatch.setattr(pst, "parse_and_publish_theme", _FlakyTask)
+    monkeypatch.setattr("config.runtime.get_wave_queue", lambda: "wave")
+
+    class _FakeRedis:
+        def __init__(self):
+            self.store = {}
+
+        async def set(self, key, value, nx=False, ex=None):
+            if nx and key in self.store:
+                return False
+            self.store[key] = value
+            return True
+
+        async def delete(self, *keys):
+            removed = 0
+            for key in keys:
+                if key in self.store:
+                    del self.store[key]
+                    removed += 1
+            return removed
+
+        async def aclose(self):
+            return None
+
+    redis = _FakeRedis()
+    monkeypatch.setattr(sched, "_async_redis_client", lambda: redis)
+
+    async with maker() as session:
+        session.add(
+            AdaptiveSchedulePlan(
+                region_code="mi",
+                theme="novost",
+                hour=11,
+                minute=40,
+                score=100.0,
+                samples=2,
+                source="metrics",
+            )
+        )
+        await session.commit()
+
+        first = await sched.dispatch_due_waves(session)
+        assert first["ok"] is False
+        assert "broker unavailable" in first["error"]
+        assert first["dispatched"] == []
+        assert redis.store == {}
+
+        second = await sched.dispatch_due_waves(session)
+
+    assert second["ok"] is True
+    assert second["dispatched"] == [
+        {"region_code": "mi", "theme": "novost", "hour": 11, "minute": 40}
+    ]
+    assert len(calls) == 2
     await engine.dispose()

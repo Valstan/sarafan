@@ -59,3 +59,18 @@ health healthy). Остаётся проверить причину появле
 
 - Слот 11:40 в описанном сценарии либо выполняется, либо даёт явный алерт.
 - `pytest tests/test_adaptive_schedule.py` + полный прогон, CI `test (3.12)`.
+
+## Что сделано 31.12.2026
+
+- `dispatch_due_waves`: если `parse_and_publish_theme.apply_async` бросил
+  исключение, Redis-ключ брони удаляется — без волны он больше не остаётся.
+  Следующий тик в окне слота повторит попытку.
+- Если ключ уже есть, а `ParsingStats` за этот час пуст, пишется WARNING
+  «skipped by idempotency key … without a ParsingStats row for hour …»:
+  расхождение видно в логе, а не только в `ok=True`.
+- Тесты: `test_dispatch_releases_key_when_enqueue_fails` (ключ снят после
+  ошибки, повторный тик ставит волну) и проверка WARNING в
+  `test_dispatch_retries_after_idempotency_key_expires`.
+- TTL 300 с (PR #1468) оставлен; вынос длинных периодик
+  (`scan_inbound_dm_ads`) из общего owner-loop / отдельная очередь и
+  расширение окна слота — **остаётся открытым**.
