@@ -21,6 +21,7 @@
 - Корпус: 381 867 вердиктов с текстом, последний — 27.12 18:15; правок оператора 9 503. Пополнение стоит — пул MiniMax исчерпан (P295/P296).
 - **Донор отключён** 31.12 по просьбе владельца: «Полянский Дозор» = `communities.id=542`, VK `-45799806` («Дозор», «ВЯТСКИЕ ПОЛЯНЫ - ИНФО») — `is_active=false`, `disabled_reason='owner_request'`; запись сохранена, отключение обратимое, волны читают активных из БД.
 - **Побочно 31.12 (P306, PR #1477, `46ed79c`):** адаптивный диспетчер больше не оставляет Redis-бронь без волны при ошибке `apply_async` — ключ удаляется; `already_dispatched` при пустом `ParsingStats` за час пишет WARNING. **Выкачено на прод 31.12 11:45** (`setka-celery-worker` перезапущен, smoke OK, health healthy); остаток (вынос `scan_inbound_dm_ads` в очередь `ads`) закрыт в PR #1484 (`7e55562`, воркер `ads` выкачен 19:09).
+- **Discovery-категоризация — ZernoDC** (решение владельца 31.12.2026, PR #1488, `bced3d5`): локальная softmax-модель категории сообщества (`modules/classifier/zerne/discovery.py`, формат `zernodc/1`, 17 классов, модель `classifier_run/zerne/discovery.zrn` 1,25 МБ); обучение `scripts/zerne_discovery_train.py` (holdout 622: 69,1 %, верхние 20 % по отрыву 98,4 %); `DISCOVERY_ENGINE=zerne` включён в `config/local-stand.env` 01.01 00:40, `setka-celery-worker` перезапущен, health healthy; порог `changed_category` для ZernoDC — `ZERNE_DISCOVERY_DRIFT_THRESHOLD=90`; 762 кандидата без `ai_category` не заполнялись (UPDATE — отдельным шагом с подтверждением), `is_info_page` не предсказывается.
 - **Вся сортировка на ZernoSP** (решение владельца 31.12 после чистки меток, ADR-0038, PR #1480/#1481, `d9f040e`/`2d14954`): при `ZERNE_ENGINE_ENABLED=1` (включён в `config/local-stand.env`) вердикты действия+темы в волне (`prepublish`) и фоновой классификации (`classify_pending_posts`) выносит ZernoSP, `source=zerne`; свои вердикты сеть не дообучает; выборочная проверка в `/classifier` — переключатель «проверка ZernoSP» (`sort=zerne_check`: неуверенные <0.8 + случайная выборка); `zerne_retrain_watch` (beat :03/:33) запускает `retrain_zerne` после 100 правок (`outcome=correct`) с последнего переобучения, кулдаун 6 ч, состояние `classifier_run/zerne/retrain_state.json`. Порог `CLASSIFIER_PREPUBLISH_MIN_CANDIDATES` в режиме ZernoSP не действует. Выкачено 31.12 14:35–14:43, smoke OK, health healthy, первый вердикт `source=zerne` записан.
 
 ## Следующий шаг
@@ -32,7 +33,7 @@
 5. Продолжать качество ZernoSP: цель 90 % на всей выборке (сейчас 84,7 % на holdout 20–27.12). После накопления правок — переобучение и замер на отложенных золотых метках (in-sample на 4572 подтверждённых постах — 93,1 %); ансамбль — автоматический прирост; word2vec (+0,4 п.п.) — наименее выгоден. Решение — за владельцем (P300).
 6. Недельное переобучение — 03.01.2027 04:50; смотреть `logs/zerne_retrain_status.json` и `logs/zerne_retrain_report.json` (блок `baseline`).
 7. Наблюдать адаптивный пилот P304 (план 07:40…18:40) — не забыть.
-8. Блокер: пул MiniMax пуст (P295/P296) — переписывание/Discovery ждут; сортировка теперь на ZernoSP. Первое внеплановое переобучение — после 100 правок владельца (`zerne_retrain_watch`), недельное — 03.01.2027 04:50.
+8. Блокер: пул MiniMax пуст (P295/P296) — переписывание ждёт; сортировка на ZernoSP, Discovery-категоризация на ZernoDC. Первое внеплановое переобучение — после 100 правок владельца (`zerne_retrain_watch`), недельное — 03.01.2027 04:50.
 
 ## Контекст
 
@@ -40,7 +41,7 @@
 - **План:** нет активного плана; решения — P300, ADR-0034, ADR-0035, ADR-0038.
 - **Связанные коммиты:** `2d14954` (#1481 — снятие порога min_candidates в режиме ZernoSP), `d9f040e` (#1480, ADR-0038 — ZernoSP-движок, выборочная проверка, дообучение по правкам), `46ed79c` (#1477, P306 — ключ брони снимается при ошибке постановки, WARNING без волны), `7a64bbb` (#1476 — handoff 31.12), `5a43e9a` (#1475 — handoff), `e6fe08f` (#1474, ADR-0037 — чистка меток), `777f6a8` (#1473 — handoff), `0c1c365` (#1472, ADR-0036 — фильтр), `4d83492` (#1471 — handoff), `3aca27d` (#1470, ADR-0035), `5d21ddb` (#1468/P306), `4b4fbcc` (#1468), `0ec51f1` (#1467), `3a2a071` (#1466).
 - **Прод:** локальная машина владельца (эта). 31.12 19:11 после выкатки `7e55562`: `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-celery-worker-ads`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready; `health/full` — `healthy`, БД `healthy`; `celery inspect active_queues` — три узла (`celery@PC79`, `wave@PC79`, `ads@PC79`).
-- **Тесты:** полный `pytest tests/ -q` — 5963 passed, 37 skipped, 1 known local fail (`test_daemon_local_mode_runs_command_without_ssh`, WSL), 383 с; CI `test (3.12)` зелёный (PR #1480, #1481); pre-commit зелёный.
+- **Тесты:** полный `pytest tests/ -q` — 5973 passed, 37 skipped, 1 known local fail (`test_daemon_local_mode_runs_command_without_ssh`, WSL), 335 с; CI `test (3.12)` зелёный; pre-commit зелёный.
 - **Открытых PR:** нет.
 
 ## Failed approaches (этой нитки)
