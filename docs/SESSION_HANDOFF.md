@@ -3,7 +3,7 @@
 > Sticky-note для непрерывности между сессиями разработки SETKA. Перезаписывается через [`/close_session`](../.claude/commands/close_session.md) — историю смотри через `git log --follow -- docs/SESSION_HANDOFF.md`.
 
 **Status:** ACTIVE
-**Updated:** 2026-12-30
+**Updated:** 2026-12-31
 **Branch:** `main`
 **Last release in prod:** `e6fe08f` — feat(zerne): очередь чистки меток (#1474); веб перезапущен 30.12 13:56, очередь `classifier_run/zerne/cleaning_queue.json` собрана (2000 кандидатов), health `healthy`.
 
@@ -19,6 +19,7 @@
 - **Режим «фильтр»** (решение владельца 29.12, ADR-0036): ZernoSP блокирует уверенный `delete` (порог 0.95) в `parse_and_publish_theme` после `prepublish`, до отбора 5c; правка оператора `publish` снимает блокировку; fail-open. На holdout 20–27.12: 14,4 % постов, точность delete 98,6 %, потеря публикуемых 0,39 %.
 - **Чистка меток** (решение владельца 30.12, ADR-0037, PR #1474): скрипт `scripts/zerne_cleaning.py` строит `classifier_run/zerne/cleaning_queue.json` — посты, где ZernoSP с уверенностью ≥0.8 спорит с меткой (сначала действие, потом тема); в ленте `/classifier` — переключатель «чистка меток», правка идёт в обычный `classification_corrections`. Очередь: 2000 кандидатов (1598 действие, 402 тема).
 - Корпус: 381 867 вердиктов с текстом, последний — 27.12 18:15; правок оператора 9 503. Пополнение стоит — пул MiniMax исчерпан (P295/P296).
+- **Донор отключён** 31.12 по просьбе владельца: «Полянский Дозор» = `communities.id=542`, VK `-45799806` («Дозор», «ВЯТСКИЕ ПОЛЯНЫ - ИНФО») — `is_active=false`, `disabled_reason='owner_request'`; запись сохранена, отключение обратимое, волны читают активных из БД.
 
 ## Следующий шаг
 
@@ -33,7 +34,7 @@
 ## Контекст
 
 - **План:** нет активного плана; решения — P300, ADR-0034, ADR-0035.
-- **Связанные коммиты:** `e6fe08f` (#1474, ADR-0037 — чистка меток), `777f6a8` (#1473 — handoff), `0c1c365` (#1472, ADR-0036 — фильтр), `4d83492` (#1471 — handoff), `3aca27d` (#1470, ADR-0035), `5d21ddb` (#1468/P306), `4b4fbcc` (#1468), `0ec51f1` (#1467), `3a2a071` (#1466).
+- **Связанные коммиты:** `5a43e9a` (#1475 — handoff), `e6fe08f` (#1474, ADR-0037 — чистка меток), `777f6a8` (#1473 — handoff), `0c1c365` (#1472, ADR-0036 — фильтр), `4d83492` (#1471 — handoff), `3aca27d` (#1470, ADR-0035), `5d21ddb` (#1468/P306), `4b4fbcc` (#1468), `0ec51f1` (#1467), `3a2a071` (#1466).
 - **Прод:** локальная машина владельца. `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready (периодическая). `health/full` — `healthy`; очереди 0.
 - **Тесты:** полный `pytest tests/ -q` — 5949 passed, 37 skipped, 1 known fail (`test_local_engine.py`, WSL); CI `test (3.12)` зелёный; pre-commit зелёный.
 - **Открытых PR:** нет.
