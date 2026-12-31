@@ -126,6 +126,7 @@ try {
         @{ Task = "setka"; Proc = "uvicorn\s+main:app"; Port = 8000; Logon = $false; Deps = @("setka-postgres"); Stale = @(); Opt = $false },
         @{ Task = "setka-celery-worker"; Proc = "celery_app\s+worker.*--queues=celery(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
         @{ Task = "setka-celery-worker-wave"; Proc = "celery_app\s+worker.*--queues=wave,digest(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
+        @{ Task = "setka-celery-worker-ads"; Proc = "celery_app\s+worker.*--queues=ads(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
         @{ Task = "setka-celery-beat"; Proc = "celery_app\s+beat(\s|$)"; Port = 0; Logon = $true; Deps = @("setka-redis"); Stale = @("logs\celery-beat.pid"); Opt = $false },
         @{ Task = "setka-vk-bot"; Proc = "vk_bot_daemon\.py"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },
         @{ Task = "setka-radar-intake"; Proc = "radar_intake_daemon\.py"; Port = 0; Logon = $true; Deps = @("setka-postgres", "setka-redis"); Stale = @(); Opt = $false },

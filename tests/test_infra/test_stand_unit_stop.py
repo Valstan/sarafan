@@ -51,6 +51,7 @@ UNIT_ROLES = REPO_ROOT / "infra" / "windows" / "unit_roles.ps1"
 START_WEB = REPO_ROOT / "infra" / "windows" / "start-web.ps1"
 START_WORKER = REPO_ROOT / "infra" / "windows" / "start-worker.ps1"
 START_WAVE_WORKER = REPO_ROOT / "infra" / "windows" / "start-wave-worker.ps1"
+START_ADS_WORKER = REPO_ROOT / "infra" / "windows" / "start-ads-worker.ps1"
 
 #: Юнит в реестре задач: @{ Name = "setka"; Script = "start-web.ps1"; ... }
 UNIT_ENTRY = re.compile(r'@\{\s*Name\s*=\s*"(?P<name>[^"]+)"')
@@ -74,6 +75,10 @@ SAMPLE_COMMAND_LINES: Dict[str, str] = {
     "setka-celery-worker-wave": (
         '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app worker '
         "--loglevel=info --queues=wave,digest --concurrency=4 --pool=threads --hostname=wave@PC79"
+    ),
+    "setka-celery-worker-ads": (
+        '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app worker '
+        "--loglevel=info --queues=ads --concurrency=1 --pool=threads --hostname=ads@PC79"
     ),
     "setka-celery-beat": (
         '"D:\\valstan\\REPO\\sarafan\\venv\\Scripts\\python.exe" -m celery -A celery_app beat '
@@ -164,7 +169,7 @@ def test_workers_do_not_use_solo_pool() -> None:
     ETA-задачи. A/B-проба: `solo` — 16 коллизий и 24 отказа из 246 задач,
     `threads` — 0 и 0.
     """
-    for script in (START_WORKER, START_WAVE_WORKER):
+    for script in (START_WORKER, START_WAVE_WORKER, START_ADS_WORKER):
         text = script.read_text(encoding="utf-8")
         assert (
             '$Pool = "solo"' not in text
