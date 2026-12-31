@@ -556,6 +556,41 @@ async def test_zerne_engine_replaces_headless_in_wave(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_zerne_engine_ignores_min_candidates_floor(db_session, monkeypatch):
+    """Порог «звать модель на пачку» — про стоимость большой модели; у ZernoSP
+    его нет, иначе мелкие волны оставались бы без вердикта."""
+    monkeypatch.setenv("ZERNE_ENGINE_ENABLED", "1")
+    monkeypatch.setenv("CLASSIFIER_PREPUBLISH_MIN_CANDIDATES", "5")
+    called = []
+
+    def _fake_zerne(posts, **kw):
+        called.append(len(posts))
+        return {
+            "verdicts": [
+                ClassifierVerdict(
+                    lip="1_61",
+                    theme="новости",
+                    action="publish",
+                    region_code="mi",
+                    model="ZernoSP",
+                )
+            ],
+            "failures": [],
+            "problems": [],
+            "chunks": 1,
+            "tokens": 0,
+            "skipped_no_text": 0,
+        }
+
+    monkeypatch.setattr("modules.classifier.zerne.engine.classify_posts", _fake_zerne)
+    result = await prepublish.prepublish_candidates(
+        db_session, [_vk_post(-1, 61, "новость")], region_code="mi"
+    )
+    assert called == [1]
+    assert result.engine_state == prepublish.ENGINE_CONSULTED
+
+
+@pytest.mark.asyncio
 async def test_postulates_read_failure_is_not_engine_silence(db_session, monkeypatch):
     """Сбой чтения постулатов — локальная беда, а не молчание движка.
 

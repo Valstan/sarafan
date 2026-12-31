@@ -112,6 +112,12 @@
   `test_prepublish.py` (+1), `test_service.py` (+1).
 - `docs/adr/0038-zerne-global-sort.md`, P300, линза, этот разбор.
 
+**Догон после первого выката:** порог `CLASSIFIER_PREPUBLISH_MIN_CANDIDATES`
+оставлял мелкие волны без вердикта (в smoke-волне 3 кандидата < 5). Порог —
+про стоимость вызова большой модели, у локальной ZernoSP его нет: в режиме
+ZernoSP порог не действует, добавлен тест
+`test_zerne_engine_ignores_min_candidates_floor`.
+
 ## Вердикт критика
 
 * По коду: [критик] гейт выключен по умолчанию — поведение без env не
@@ -125,6 +131,7 @@
 | Проверка | Результат | Примечание |
 |---|---|---|
 | `pytest` целевых тестов классификатора | **137 passed** | движок, сторож, prepublish, service, API, фильтр, чистка, selection, enforce |
+| `pytest tests/test_classifier/test_prepublish.py tests/test_classifier/test_zerne_engine.py -q` | **31 passed** | после снятия порога min_candidates в режиме ZernoSP |
 | Полный `pytest tests/ -q` | **5963 passed, 37 skipped, 1 known local fail** | падение — WSL `test_daemon_local_mode_runs_command_without_ssh`, не связано с правкой |
 | Живой стенд после выката | см. приёмку | smoke + health + вердикты source=zerne |
 
