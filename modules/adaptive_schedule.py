@@ -7,7 +7,7 @@
    регион/тема и кладёт в ``adaptive_schedule_plans``. Данных мало — берёт
    запасные часы из статического расписания.
 3. ``dispatch_due_waves`` раз в 5 минут смотрит план и запускает волну в
-   назначенный час. Идемпотентность — Redis-ключ на час.
+   назначенный час. Идемпотентность — короткий Redis-ключ на окно слота.
 4. ``adaptive_excluded_regions`` убирает пилотные регионы из статической волны,
    чтобы не публиковать дважды.
 
@@ -428,6 +428,16 @@ async def dispatch_due_waves(session) -> Dict[str, Any]:
                 f"{now_msk.strftime('%Y-%m-%d-%H')}"
             )
             if not await client.set(key, "1", nx=True, ex=DISPATCH_KEY_TTL_SECONDS):
+                # ParsingStats за этот час уже проверен выше и пуст, значит
+                # ключ мог остаться от постановки, которая не дала волны (P306).
+                logger.warning(
+                    "adaptive dispatch: %s/%s skipped by idempotency key %s "
+                    "without a ParsingStats row for hour %s",
+                    plan.region_code,
+                    plan.theme,
+                    key,
+                    hour_start.isoformat(),
+                )
                 skipped.append(
                     {
                         "region_code": plan.region_code,
@@ -436,10 +446,30 @@ async def dispatch_due_waves(session) -> Dict[str, Any]:
                     }
                 )
                 continue
-            parse_and_publish_theme.apply_async(
-                args=[plan.region_code, plan.theme],
-                queue=get_wave_queue(),
-            )
+            try:
+                parse_and_publish_theme.apply_async(
+                    args=[plan.region_code, plan.theme],
+                    queue=get_wave_queue(),
+                )
+            except Exception:
+                # Бронь без поставленной волны — тихая потеря слота (P306):
+                # снимаем ключ, чтобы следующий тик повторил попытку.
+                logger.error(
+                    "adaptive dispatch: enqueue failed for %s/%s; releasing key %s",
+                    plan.region_code,
+                    plan.theme,
+                    key,
+                    exc_info=True,
+                )
+                try:
+                    await client.delete(key)
+                except Exception:
+                    logger.warning(
+                        "adaptive dispatch: failed to release key %s",
+                        key,
+                        exc_info=True,
+                    )
+                raise
             dispatched.append(
                 {
                     "region_code": plan.region_code,
