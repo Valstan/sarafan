@@ -41,7 +41,7 @@ git log --oneline -5
 | PostgreSQL 17.6 (боевая база `sarafan`) | portable-сборка, кластер `downloads\pgdata` | `127.0.0.1:5433` |
 | Redis (брокер и кеш) | задача `setka-redis` | `127.0.0.1:6379` |
 | Веб (FastAPI/uvicorn) | задача `setka` | `127.0.0.1:8000` |
-| Воркеры | задачи `setka-celery-worker` (`celery`), `setka-celery-worker-wave` (`wave,digest`) | — |
+| Воркеры | задачи `setka-celery-worker` (`celery`), `setka-celery-worker-wave` (`wave,digest`), `setka-celery-worker-ads` (`ads`) | — |
 | Beat | задача `setka-celery-beat` | — |
 | VK-бот, приём радара | задачи `setka-vk-bot`, `setka-radar-intake` | — |
 | env-файл | `config\local-stand.env` (машинный, в git не едет) | — |

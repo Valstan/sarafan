@@ -2673,11 +2673,15 @@ app.conf.beat_schedule = {
             "catchup": False,
         },
     },
-    # Скан входящих ЛС на рекламу (рекламный кабинет, блок A) каждые 30 мин в X:05/35
+    # Скан входящих ЛС на рекламу (рекламный кабинет, блок A) каждые 30 мин в X:05/35.
+    # Очередь `ads` (P306): скан держит общий event-loop до ~300 с, а адаптивный
+    # диспетчер (`dispatch_adaptive_waves`) в том же воркере ждёт владельца петли
+    # и теряет слот (28.12 — слот 11:40).
     "scan-inbound-dm-ads": {
         "task": "tasks.celery_app.scan_inbound_dm_ads",
         "schedule": crontab(minute="5,35", hour="8-22"),
         "options": {
+            "queue": "ads",
             "expires": 1500,
             "catchup": False,
         },

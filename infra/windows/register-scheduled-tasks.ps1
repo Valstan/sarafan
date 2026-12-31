@@ -30,7 +30,10 @@
 param(
     [switch]$Unregister,
     [switch]$List,
-    [string]$EnvFile = ""
+    [string]$EnvFile = "",
+    # Зарегистрировать только выбранные юниты (например, новый воркер на живом
+    # стенде), не пересоздавая задачи работающих. Сторож и бэкап не трогаются.
+    [string[]]$Only = @()
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -74,6 +77,7 @@ $units = @(
     @{ Name = "setka"; Script = "start-web.ps1"; Description = "SETKA FastAPI (веб-интерфейс)"; NoLogin = $true },
     @{ Name = "setka-celery-worker"; Script = "start-worker.ps1"; Description = "SETKA Celery Worker (очередь celery)" },
     @{ Name = "setka-celery-worker-wave"; Script = "start-wave-worker.ps1"; Description = "SETKA Celery Worker (очереди wave,digest)" },
+    @{ Name = "setka-celery-worker-ads"; Script = "start-ads-worker.ps1"; Description = "SETKA Celery Worker (очередь ads)" },
     @{ Name = "setka-celery-beat"; Script = "start-beat.ps1"; Description = "SETKA Celery Beat (расписание)" },
     @{ Name = "setka-vk-bot"; Script = "start-vk-bot.ps1"; Description = "SETKA VK bot (Bots Long Poll)" },
     @{ Name = "setka-radar-intake"; Script = "start-radar-intake.ps1"; Description = "SETKA radar intake (VK Long Poll + Telegram getUpdates)" },
@@ -116,6 +120,7 @@ if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) {
 $userId = "$env:USERDOMAIN\$env:USERNAME"
 $failedTasks = @()
 foreach ($unit in $units) {
+    if ($Only.Count -gt 0 -and ($Only -notcontains [string]$unit.Name)) { continue }
     $scriptPath = Join-Path $PSScriptRoot $unit.Script
     if (-not (Test-Path $scriptPath)) {
         Write-Error "нет скрипта запуска: $scriptPath"
@@ -220,6 +225,13 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle H
         Write-Warning "НЕ зарегистрирована задача $($unit.Name): $($_.Exception.Message)"
         $failedTasks += $unit.Name
     }
+}
+
+# Только выбранные юниты: сторож и бэкап не пересоздаём, чтобы не трогать
+# работающие задачи. Ненулевой код — если регистрация выбранного юнита не удалась.
+if ($Only.Count -gt 0) {
+    if ($failedTasks.Count -gt 0) { exit 1 }
+    exit 0
 }
 
 # --- Задача сторожа: самовосстановление контура -----------------------------

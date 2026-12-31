@@ -48,6 +48,7 @@ LOGIN_UNITS = (
     "setka-postgres",
     "setka-celery-worker",
     "setka-celery-worker-wave",
+    "setka-celery-worker-ads",
     "setka-celery-beat",
     "setka-vk-bot",
     "setka-radar-intake",

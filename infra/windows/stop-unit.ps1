@@ -102,6 +102,7 @@ $UnitPatterns = [ordered]@{
     "setka"                  = "uvicorn\s+main:app|start-web\.ps1"
     "setka-celery-worker"    = "celery_app\s+worker.*--queues=celery(\s|$)|start-worker\.ps1"
     "setka-celery-worker-wave" = "celery_app\s+worker.*--queues=wave,digest(\s|$)|start-wave-worker\.ps1"
+    "setka-celery-worker-ads" = "celery_app\s+worker.*--queues=ads(\s|$)|start-ads-worker\.ps1"
     "setka-celery-beat"      = "celery_app\s+beat(\s|$)|start-beat\.ps1"
     "setka-vk-bot"           = "vk_bot_daemon\.py|start-vk-bot\.ps1"
     "setka-radar-intake"     = "radar_intake_daemon\.py|start-radar-intake\.ps1"

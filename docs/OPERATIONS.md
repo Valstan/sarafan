@@ -12,6 +12,7 @@
 | Веб (FastAPI/uvicorn) | задача планировщика `setka` | `127.0.0.1:8000` |
 | Воркер очереди `celery` | задача `setka-celery-worker` | — |
 | Воркер очередей `wave,digest` | задача `setka-celery-worker-wave` | — |
+| Воркер очереди `ads` (скан входящих ЛС рекламного кабинета) | задача `setka-celery-worker-ads` | — |
 | Beat (расписание) | задача `setka-celery-beat` | — |
 | VK-бот (Bots Long Poll) | задача `setka-vk-bot` | — |
 | Приём радара | задача `setka-radar-intake` | — |
@@ -40,7 +41,8 @@ Get-ScheduledTask -TaskName "setka*" | Select-Object TaskName, State
 ```
 
 **Ожидаемый вывод:** `setka` — Running, `setka-celery-worker` — Running,
-`setka-celery-worker-wave` — Running, `setka-celery-beat` — Running,
+`setka-celery-worker-wave` — Running, `setka-celery-worker-ads` — Running,
+`setka-celery-beat` — Running,
 `setka-vk-bot` — Running, `setka-radar-intake` — Running, `setka-redis` — Ready,
 `setka-public-tunnel` — Running (туннель держит наша задача; с 02.12.2026 —
 снова наша, см. `docs/ops/HOSTS.md`).
@@ -131,6 +133,7 @@ powershell -ExecutionPolicy Bypass -File infra\windows\stop-unit.ps1 -TaskName s
 | супервизор веба | `logs\setka-web-supervisor.log` | — |
 | воркер `celery` | `logs\celery-worker.log` | `logs\setka-worker.err.log` |
 | воркер `wave,digest` | `logs\celery-wave.log` | `logs\setka-wave-worker.err.log` |
+| воркер `ads` | `logs\celery-ads.log` | `logs\setka-ads-worker.err.log` |
 | beat | `logs\celery-beat.log` | `logs\setka-beat.err.log` |
 | VK-бот | `logs\vk-bot.log` | `logs\setka-vk-bot.err.log` |
 | приём радара | `logs\radar-intake.log` | `logs\setka-radar-intake.err.log` |

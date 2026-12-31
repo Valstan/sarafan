@@ -51,6 +51,7 @@
 #   start-web.ps1              — веб (замена юнита `setka`)
 #   start-worker.ps1           — воркер очереди `celery` (замена `setka-celery-worker`)
 #   start-wave-worker.ps1      — воркер очередей `wave,digest` (замена `setka-celery-worker-wave`)
+#   start-ads-worker.ps1       — воркер очереди `ads` (скан входящих ЛС, P306)
 #   start-beat.ps1             — планировщик (замена `setka-celery-beat`)
 #   start-vk-bot.ps1           — VK-бот Long Poll (замена `setka-vk-bot`)
 #   start-radar-intake.ps1     — приём радара (замена `setka-radar-intake`)
@@ -102,6 +103,7 @@
 # Процессы снимаются **по сигнатуре командной строки**, а не по PID: PID
 # меняется, сигнатура одна на юнит (`uvicorn main:app`,
 # `celery_app worker … --queues=celery`, `… --queues=wave,digest`,
+# `… --queues=ads`,
 # `celery_app beat`, `vk_bot_daemon.py`, `radar_intake_daemon.py`). После
 # остановки скрипт **проверяет**, что процессов не осталось, и падает с
 # ненулевым кодом возврата, если они выжили.
