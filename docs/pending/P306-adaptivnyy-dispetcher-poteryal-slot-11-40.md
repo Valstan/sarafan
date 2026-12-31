@@ -1,6 +1,6 @@
 # P306 — адаптивный диспетчер потерял слот 11:40: `already_dispatched` без волны
 
-**Статус:** 🟡 открыто 2026-12-28, найдено на живом пилоте P304.
+**Статус:** ✅ закрыто 2026-12-31 — остаток (вынос скана из общего воркера) сделан в PR #1484.
 
 ## Что произошло
 
@@ -79,3 +79,11 @@ health healthy). Остаётся проверить причину появле
 TTL 300 с (PR #1468) оставлен; вынос длинных периодик
 (`scan_inbound_dm_ads`) из общего owner-loop / отдельная очередь и
 расширение окна слота — **остаётся открытым**.
+
+## Вынос `scan_inbound_dm_ads` — сделан 31.12.2026 (PR #1484, `7e55562`)
+
+- beat-запись `scan-inbound-dm-ads` переведена на очередь `ads` (`options.queue`);
+- добавлен воркер `setka-celery-worker-ads` (`infra/windows/start-ads-worker.ps1`, пул `threads`, 1 слот, лог `celery-ads.log`), объявлен в `register-scheduled-tasks.ps1` (плюс параметр `-Only` для регистрации выбранного юнита), `watchdog.ps1`, `stop-unit.ps1`;
+- тесты: `options.queue == "ads"`, образец сигнатуры и пул `threads` нового воркера, `LOGIN_UNITS`;
+- выкачено 31.12 19:09: задача `setka-celery-worker-ads` зарегистрирована и Running, beat перезапущен; `celery inspect active_queues` — `ads@PC79` на очереди `ads`; health `healthy`;
+- живой smoke: `scan_inbound_dm_ads.apply_async(queue="ads")` исполнен новым воркером за 41,8 с (`success=True`, 0 новых строк) — маршрутизация работает.

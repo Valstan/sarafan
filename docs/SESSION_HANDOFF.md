@@ -5,7 +5,7 @@
 **Status:** ACTIVE
 **Updated:** 2026-12-31
 **Branch:** `main`
-**Last release in prod:** `2d14954` — feat(zerne): вся сортировка на ZernoSP (ADR-0038, PR #1480/#1481); 31.12 14:35–14:43 воркеры, beat и веб перезапущены, `ZERNE_ENGINE_ENABLED=1` в `config/local-stand.env`, smoke OK, health `healthy`, первый вердикт `source=zerne` записан.
+**Last release in prod:** `7e55562` — fix(p306): `scan_inbound_dm_ads` вынесен в отдельную очередь `ads` и воркер `setka-celery-worker-ads` (PR #1484); выкачено 31.12 19:09 (задача зарегистрирована, воркер Running, beat перезапущен, health `healthy`). До этого `2d14954` — feat(zerne): вся сортировка на ZernoSP (ADR-0038, PR #1480/#1481); 31.12 14:35–14:43 воркеры, beat и веб перезапущены, `ZERNE_ENGINE_ENABLED=1` в `config/local-stand.env`, smoke OK, health `healthy`, первый вердикт `source=zerne` записан.
 
 ---
 
@@ -20,12 +20,12 @@
 - **Чистка меток** (решение владельца 30.12, ADR-0037, PR #1474): скрипт `scripts/zerne_cleaning.py` строит `classifier_run/zerne/cleaning_queue.json` — посты, где ZernoSP с уверенностью ≥0.8 спорит с меткой (сначала действие, потом тема); в ленте `/classifier` — переключатель «чистка меток», правка идёт в обычный `classification_corrections`. Очередь: 2000 кандидатов (1598 действие, 402 тема).
 - Корпус: 381 867 вердиктов с текстом, последний — 27.12 18:15; правок оператора 9 503. Пополнение стоит — пул MiniMax исчерпан (P295/P296).
 - **Донор отключён** 31.12 по просьбе владельца: «Полянский Дозор» = `communities.id=542`, VK `-45799806` («Дозор», «ВЯТСКИЕ ПОЛЯНЫ - ИНФО») — `is_active=false`, `disabled_reason='owner_request'`; запись сохранена, отключение обратимое, волны читают активных из БД.
-- **Побочно 31.12 (P306, PR #1477, `46ed79c`):** адаптивный диспетчер больше не оставляет Redis-бронь без волны при ошибке `apply_async` — ключ удаляется; `already_dispatched` при пустом `ParsingStats` за час пишет WARNING. **Выкачено на прод 31.12 11:45** (`setka-celery-worker` перезапущен, smoke OK, health healthy); остаётся вынос `scan_inbound_dm_ads` из общего owner-loop.
+- **Побочно 31.12 (P306, PR #1477, `46ed79c`):** адаптивный диспетчер больше не оставляет Redis-бронь без волны при ошибке `apply_async` — ключ удаляется; `already_dispatched` при пустом `ParsingStats` за час пишет WARNING. **Выкачено на прод 31.12 11:45** (`setka-celery-worker` перезапущен, smoke OK, health healthy); остаток (вынос `scan_inbound_dm_ads` в очередь `ads`) закрыт в PR #1484 (`7e55562`, воркер `ads` выкачен 19:09).
 - **Вся сортировка на ZernoSP** (решение владельца 31.12 после чистки меток, ADR-0038, PR #1480/#1481, `d9f040e`/`2d14954`): при `ZERNE_ENGINE_ENABLED=1` (включён в `config/local-stand.env`) вердикты действия+темы в волне (`prepublish`) и фоновой классификации (`classify_pending_posts`) выносит ZernoSP, `source=zerne`; свои вердикты сеть не дообучает; выборочная проверка в `/classifier` — переключатель «проверка ZernoSP» (`sort=zerne_check`: неуверенные <0.8 + случайная выборка); `zerne_retrain_watch` (beat :03/:33) запускает `retrain_zerne` после 100 правок (`outcome=correct`) с последнего переобучения, кулдаун 6 ч, состояние `classifier_run/zerne/retrain_state.json`. Порог `CLASSIFIER_PREPUBLISH_MIN_CANDIDATES` в режиме ZernoSP не действует. Выкачено 31.12 14:35–14:43, smoke OK, health healthy, первый вердикт `source=zerne` записан.
 
 ## Следующий шаг
 
-1. Наблюдать сортировку ZernoSP: вердикты `source=zerne` в волнах и фоновой классификации; выборочная проверка в `/classifier` (переключатель «проверка ZernoSP»); первый вердикт — `publish`, тема «кругозор», 56 %. Остаётся вынос `scan_inbound_dm_ads` из общего owner-loop и наблюдение за слотами пилота P304.
+1. Наблюдать сортировку ZernoSP: вердикты `source=zerne` в волнах и фоновой классификации; выборочная проверка в `/classifier` (переключатель «проверка ZernoSP»); первый вердикт — `publish`, тема «кругозор», 56 %. P306 закрыт (PR #1484, воркер `ads` выкачен 19:09, живой smoke OK); остаётся наблюдение за слотами пилота P304.
 2. Оператору разобрать очередь чистки в `/classifier` (переключатель «чистка меток»); решить, как часто пересобирать очередь и оставить ли порог 0.8.
 3. Наблюдать фильтр: `parser_stats["posts_filtered_zerne"]` в волнах и логи «Фильтр ZernoSP»; решить, не ужесточить ли порог до 0.97 и не сузить ли регионы (`ZERNE_FILTER_REGION_CODES`).
 4. Вечерняя сводка (`tasks/digest_tasks.py` → `daily_digest.collect_candidates`) фильтр ZernoSP и classifier enforce сейчас не применяет — отдельная ветка публикации; решить, включать ли и туда.
@@ -38,7 +38,7 @@
 
 - **План:** нет активного плана; решения — P300, ADR-0034, ADR-0035, ADR-0038.
 - **Связанные коммиты:** `2d14954` (#1481 — снятие порога min_candidates в режиме ZernoSP), `d9f040e` (#1480, ADR-0038 — ZernoSP-движок, выборочная проверка, дообучение по правкам), `46ed79c` (#1477, P306 — ключ брони снимается при ошибке постановки, WARNING без волны), `7a64bbb` (#1476 — handoff 31.12), `5a43e9a` (#1475 — handoff), `e6fe08f` (#1474, ADR-0037 — чистка меток), `777f6a8` (#1473 — handoff), `0c1c365` (#1472, ADR-0036 — фильтр), `4d83492` (#1471 — handoff), `3aca27d` (#1470, ADR-0035), `5d21ddb` (#1468/P306), `4b4fbcc` (#1468), `0ec51f1` (#1467), `3a2a071` (#1466).
-- **Прод:** локальная машина владельца (эта). 31.12 14:43 после выкатки `2d14954`: `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready; `health/full` — `healthy`, БД `healthy`; очереди 0.
+- **Прод:** локальная машина владельца (эта). 31.12 19:11 после выкатки `7e55562`: `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-celery-worker-ads`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready; `health/full` — `healthy`, БД `healthy`; `celery inspect active_queues` — три узла (`celery@PC79`, `wave@PC79`, `ads@PC79`).
 - **Тесты:** полный `pytest tests/ -q` — 5963 passed, 37 skipped, 1 known local fail (`test_daemon_local_mode_runs_command_without_ssh`, WSL), 383 с; CI `test (3.12)` зелёный (PR #1480, #1481); pre-commit зелёный.
 - **Открытых PR:** нет.
 
@@ -62,7 +62,7 @@
 ## Не забыть (low-priority)
 
 - **P304** — адаптивный пилот `mi`/`novost`: наблюдать, не забыть откатить env-флагами при необходимости.
-- **P306** — частичный фикс `46ed79c` ждёт выката; остаётся вынос `scan_inbound_dm_ads` из общего owner-loop.
+- **P306** — закрыт 31.12 (PR #1484, `7e55562`): скан вынесен в отдельный воркер `ads`, выкачено 19:09.
 - **P303** — `/schedule` читает legacy `publish_schedules` и не управляет волнами.
 - **P305** — единый список тем ждёт решений владельца.
 - **P214** — троттлинг загрузки фото ВК.
