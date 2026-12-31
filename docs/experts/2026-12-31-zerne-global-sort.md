@@ -125,12 +125,12 @@
 | Проверка | Результат | Примечание |
 |---|---|---|
 | `pytest` целевых тестов классификатора | **137 passed** | движок, сторож, prepublish, service, API, фильтр, чистка, selection, enforce |
-| Полный `pytest tests/ -q` | см. приёмку | базовый прогон |
+| Полный `pytest tests/ -q` | **5963 passed, 37 skipped, 1 known local fail** | падение — WSL `test_daemon_local_mode_runs_command_without_ssh`, не связано с правкой |
 | Живой стенд после выката | см. приёмку | smoke + health + вердикты source=zerne |
 
 ## Приёмка
 
-- PR: ветка `feat/zerne-global-sort` · гейт: pre-commit / pytest / CI
+-- PR: #1480 · гейт: pre-commit / pytest (5963 passed, 37 skipped, 1 known local fail — WSL) / CI
   `test (3.12)`.
 - Что ушло в опыт проекта: ADR-0038, P300, линза.
 - Решение, которое осталось за человеком: включение `ZERNE_ENGINE_ENABLED=1` на
