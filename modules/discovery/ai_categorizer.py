@@ -56,8 +56,9 @@ from modules.minimax_capacity import CAPACITY_REASONS
 
 logger = logging.getLogger(__name__)
 
-#: Движок категоризации: ``minimax`` (бесплатный free-тир, по умолчанию) или
-#: ``deepseek`` (платный). Переопределяется переменной окружения.
+#: Движок категоризации: ``minimax`` (бесплатный free-тир, по умолчанию),
+#: ``deepseek`` (платный) или ``zerne`` (локальная ZernoDC). Переопределяется
+#: переменной окружения.
 ENV_ENGINE = "DISCOVERY_ENGINE"
 DEFAULT_ENGINE = "minimax"
 #: Платный фолбэк на Дипсик, если бесплатный движок не ответил.
@@ -109,6 +110,7 @@ ALLOWED_CATEGORIES: tuple[str, ...] = (
     "zdorovie",
     "zhkh",
     "priroda",
+    "union",
     "other",
 )
 
@@ -131,6 +133,7 @@ _CATEGORY_DEFS = (
     "  kultura — культура, афиша, дом культуры, библиотеки;\n"
     "  sport   — спорт, фитнес, секции, команды;\n"
     "  detsad  — детский сад, школа, родительские чаты;\n"
+    "  union   — союзы, ассоциации, общественные объединения и движения;\n"
     "  other   — ничего из перечисленного не подходит.\n\n"
 )
 
@@ -533,6 +536,47 @@ def _call_engine(
     raise RuntimeError("неизвестный движок категоризации: %s" % engine)
 
 
+def _categorize_with_zerne(
+    *,
+    name: str,
+    description: Optional[str] = None,
+    members_count: Optional[int] = None,
+    recent_posts: Optional[List[str]] = None,
+    region_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Локальная ZernoDC: категория сообщества без внешнего движка."""
+    from modules.classifier.zerne import discovery as zerne_discovery
+
+    net = zerne_discovery.load_cached()
+    if net is None:
+        return {"success": False, "error": "zerne model not loaded", "engine": "zerne"}
+    text = zerne_discovery.build_text(name, description, recent_posts)
+    try:
+        result = net.assess(text, {"region": region_name or "", "owner": "", "lip": ""})
+    except Exception as exc:  # noqa: BLE001 — движок не точка отказа
+        return {
+            "success": False,
+            "error": "zerne: %s: %s" % (type(exc).__name__, exc),
+            "engine": "zerne",
+        }
+    category = str(result.get("category") or "other").strip().lower()
+    if category not in ALLOWED_CATEGORIES:
+        category = "other"
+    confidence = int(round(float(result.get("confidence") or 0.0)))
+    confidence = max(0, min(100, confidence))
+    return {
+        "success": True,
+        "category": category,
+        "confidence": confidence,
+        "is_info_page": False,
+        "reasoning": str(result.get("reasoning") or ""),
+        "model": zerne_discovery.MODEL_NAME,
+        "engine": "zerne",
+        "tokens_prompt": 0,
+        "tokens_completion": 0,
+    }
+
+
 async def categorize_candidate(
     *,
     name: str,
@@ -549,6 +593,16 @@ async def categorize_candidate(
     """
     if not (name or "").strip():
         return {"success": False, "error": "name is empty"}
+
+    engine = _engine_name()
+    if engine == "zerne":
+        return _categorize_with_zerne(
+            name=name,
+            description=description,
+            members_count=members_count,
+            recent_posts=recent_posts,
+            region_name=region_name,
+        )
 
     prompt = _build_prompt(
         name=name,
@@ -567,7 +621,6 @@ async def categorize_candidate(
         recent_posts=recent_posts or [],
     )
 
-    engine = _engine_name()
     # Движки синхронные (urllib / CLI) — уводим в поток, чтобы не блокировать
     # event loop.
     try:
@@ -648,6 +701,23 @@ async def categorize_candidates_bulk(
 
     batch = [cards[index] for index in live]
     engine = _engine_name()
+    if engine == "zerne":
+        out: List[Dict[str, Any]] = []
+        for card in cards:
+            item = card or {}
+            if not str(item.get("name") or "").strip():
+                out.append({"success": False, "error": "name is empty", "engine": "zerne"})
+                continue
+            out.append(
+                _categorize_with_zerne(
+                    name=str(item.get("name") or ""),
+                    description=item.get("description"),
+                    members_count=item.get("members_count"),
+                    recent_posts=list(item.get("recent_posts") or []),
+                    region_name=region_name,
+                )
+            )
+        return out
     prompt = _build_batch_prompt(batch, region_name=region_name)
     system_prompt = _build_batch_system_prompt(region_name=region_name)
     card_text = _build_batch_card(batch)
