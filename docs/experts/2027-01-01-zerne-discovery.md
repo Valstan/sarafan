@@ -69,10 +69,10 @@
 | `scripts/zerne_discovery_train.py --no-save` | OK | holdout 622: accuracy **0.6913**; top 10 % margin 96.8 %, 20 % 98.4 %, 50 % 90.0 %; модель 1.25 МБ |
 | `pytest tests/ -q` | **5973 passed, 37 skipped, 1 known local fail** | 335,14 с; известное `test_daemon_local_mode_runs_command_without_ssh` (нет `wsl.exe`) |
 | `pre-commit run --all-files` | **Passed** | black/isort/flake8 + гейты |
-| CI `test (3.12)` | (ожидает PR) | |
+| CI `test (3.12)` | **pass** | PR #1488 |
 
 ## Приёмка
 
-- PR: ветка `feat/zerne-discovery-categorizer`; гейт pre-commit / pytest / CI `test (3.12)` — см. PR.
+- PR: #1488 (ветка `feat/zerne-discovery-categorizer`); гейт pre-commit / pytest / CI `test (3.12)` зелёные.
 - Что ушло в опыт проекта: `docs/ZERNO.md` §12, этот разбор.
 - Решение, которое осталось за владельцем: заполнение 762 кандидатов (`UPDATE` — отдельным шагом с подтверждением) и включение `DISCOVERY_ENGINE=zerne` в боевом env.
