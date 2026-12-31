@@ -517,6 +517,45 @@ async def test_disabled_gate_reports_not_consulted(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_zerne_engine_replaces_headless_in_wave(db_session, monkeypatch):
+    """При ZERNE_ENGINE_ENABLED вердикт волны выносит ZernoSP, а не MiniMax."""
+    monkeypatch.setenv("ZERNE_ENGINE_ENABLED", "1")
+
+    def _fake_zerne(posts, **kw):
+        return {
+            "verdicts": [
+                ClassifierVerdict(
+                    lip="1_60",
+                    theme="мусор",
+                    action="delete",
+                    region_code="mi",
+                    model="ZernoSP",
+                )
+            ],
+            "failures": [],
+            "problems": [],
+            "chunks": 1,
+            "tokens": 0,
+            "skipped_no_text": 0,
+        }
+
+    monkeypatch.setattr("modules.classifier.zerne.engine.classify_posts", _fake_zerne)
+
+    def _no_headless(*args, **kwargs):
+        raise AssertionError("headless не должен зваться при ZERNE_ENGINE_ENABLED=1")
+
+    monkeypatch.setattr("modules.classifier.headless.classify_posts", _no_headless)
+
+    result = await prepublish.prepublish_candidates(
+        db_session, [_vk_post(-1, 60, "спам")], region_code="mi"
+    )
+    assert result.blocked == {"1_60"}
+    assert result.engine_state == prepublish.ENGINE_CONSULTED
+    stats = await service.agree_rate_stats(db_session)
+    assert stats["classified_by_engine"] == {"zerne": 1}
+
+
+@pytest.mark.asyncio
 async def test_postulates_read_failure_is_not_engine_silence(db_session, monkeypatch):
     """Сбой чтения постулатов — локальная беда, а не молчание движка.
 

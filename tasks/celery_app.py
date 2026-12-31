@@ -996,10 +996,14 @@ def classify_pending_posts(limit: int = 0):
             get_source_days,
             headless_enabled,
         )
+        from modules.classifier.zerne import engine as zerne_engine
 
         if classifier_disabled():
             return {"status": "skipped:classifier-disabled"}
-        if not headless_enabled():
+        # Решение владельца 31.12.2026: при ZERNE_ENGINE_ENABLED сортирует
+        # ZernoSP, большой модели здесь больше нет — её гейт не нужен.
+        zerne_mode = zerne_engine.engine_enabled()
+        if not zerne_mode and not headless_enabled():
             return {"status": "skipped:headless-off"}
 
         from modules.classifier import headless, rules, service
@@ -1010,7 +1014,8 @@ def classify_pending_posts(limit: int = 0):
         # следующего рестарта — а рестартовать никто не станет, потому что
         # снаружи всё «ок» (инцидент 2026-08-19, трое суток нулевых прогонов).
         # До-тяг с кулдауном закрывает дыру там, где ключ реально нужен.
-        ensure_secret("DEEPSEEK_API_KEY")
+        if not zerne_mode:
+            ensure_secret("DEEPSEEK_API_KEY")
 
         async def _run():
             from database.connection import AsyncSessionLocal
@@ -1029,21 +1034,27 @@ def classify_pending_posts(limit: int = 0):
                 )
                 if not posts:
                     return {"status": "ok", "posts": 0}
-                postulates = await rules.render_effective_postulates(session)
-                # ⚠️ **Движок — синхронный, и он уходит в поток.**
-                #
-                # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и
-                # берёт слот вызова в Redis синхронным клиентом. Из корутины
-                # это блокировало поток петли (P253: держателем общего
-                # event-loop был снят поток в ``redis/connection.py``). Тот же
-                # приём, что и в ``modules/discovery/ai_categorizer.py``.
-                run = await asyncio.to_thread(
-                    headless.classify_posts,
-                    posts,
-                    postulates=postulates,
-                    chunk_size=get_chunk_size_for_engine(),
-                    regions_per_chunk=get_headless_regions_per_chunk(),
-                )
+                if zerne_mode:
+                    run = await asyncio.to_thread(
+                        zerne_engine.classify_posts,
+                        posts,
+                    )
+                else:
+                    postulates = await rules.render_effective_postulates(session)
+                    # ⚠️ **Движок — синхронный, и он уходит в поток.**
+                    #
+                    # ``classify_posts`` запускает CLI MiniMax (десятки секунд) и
+                    # берёт слот вызова в Redis синхронным клиентом. Из корутины
+                    # это блокировало поток петли (P253: держателем общего
+                    # event-loop был снят поток в ``redis/connection.py``). Тот же
+                    # приём, что и в ``modules/discovery/ai_categorizer.py``.
+                    run = await asyncio.to_thread(
+                        headless.classify_posts,
+                        posts,
+                        postulates=postulates,
+                        chunk_size=get_chunk_size_for_engine(),
+                        regions_per_chunk=get_headless_regions_per_chunk(),
+                    )
                 logger.info("classifier headless: %s", headless.summarize(run))
                 if run["failures"]:
                     logger.warning("classifier headless: отказы чанков: %s", run["failures"])
@@ -1072,7 +1083,7 @@ def classify_pending_posts(limit: int = 0):
                 stats = await service.record_verdicts(
                     session,
                     run["verdicts"],
-                    source="headless",
+                    source=zerne_engine.ENGINE_SOURCE if zerne_mode else "headless",
                     region_codes_fallback=codes or None,
                 )
                 await session.commit()
@@ -1419,6 +1430,11 @@ def retrain_zerne():
                 os.replace(model, backup)
             os.replace(new_model, model)
         forget_cache(model)
+        from modules.classifier.zerne import retrain as zerne_retrain
+
+        # Точка отсчёта для сторожа «накопились правки владельца»: после
+        # успешного переобучения счёт начинается заново.
+        zerne_retrain.mark_retrained()
         logger.info(
             "ZernoSP retrain: модель заменена, accuracy %.4f -> %.4f",
             old_accuracy,
@@ -1449,6 +1465,33 @@ def retrain_zerne():
             lock_path.unlink()
         except OSError:
             pass
+
+
+@app.task(name="tasks.celery_app.zerne_retrain_watch")
+def zerne_retrain_watch():
+    """Внеплановое переобучение ZernoSP после накопления правок владельца.
+
+    Решение владельца 31.12.2026: при накоплении ``ZERNE_RETRAIN_CORRECTIONS``
+    (по умолчанию 100) правок с последнего переобучения запустить полное
+    переобучение, не дожидаясь воскресного слота. Недельное расписание и
+    онлайн-хук остаются; сам запуск ставится в очередь ``retrain_zerne``,
+    который подменяет модель только без регрессии на holdout.
+    """
+    try:
+        from database.connection import AsyncSessionLocal
+        from modules.classifier.zerne import retrain as zerne_retrain
+
+        async def _run():
+            async with AsyncSessionLocal() as session:
+                return await zerne_retrain.run_watch(session, trigger=lambda: retrain_zerne.delay())
+
+        result = run_coro(_run())
+        if result.get("status") == "triggered":
+            logger.info("ZernoSP retrain watch: %s", result)
+        return result
+    except Exception as e:
+        logger.warning("ZernoSP retrain watch failed: %s", e)
+        return {"status": f"error:{type(e).__name__}"}
 
 
 @app.task(name="tasks.celery_app.check_classifier_heartbeat")
@@ -3488,6 +3531,14 @@ app.conf.beat_schedule = {
         "task": "tasks.celery_app.retrain_zerne",
         "schedule": crontab(minute=50, hour=4, day_of_week="sun"),
         "options": {"expires": 3600, "catchup": False},
+    },
+    # Сторож «накопились правки владельца — пора дообучить ZernoSP»: каждые
+    # полчаса на :03/:33. Порог ZERNE_RETRAIN_CORRECTIONS (дефолт 100),
+    # кулдаун ZERNE_RETRAIN_COOLDOWN_HOURS (дефолт 6 ч).
+    "zerne-retrain-watch": {
+        "task": "tasks.celery_app.zerne_retrain_watch",
+        "schedule": crontab(minute="3,33"),
+        "options": {"expires": 1500, "catchup": False},
     },
 }
 

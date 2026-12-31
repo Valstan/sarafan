@@ -478,9 +478,13 @@ async def review_feed(
     ``sort="zerne"`` — сначала спорные/неуверенные по подсказке ZernoSP.
     ``sort="cleaning"`` — очередь чистки меток из ``cleaning_queue.json``
     (спорные вердикты по всему корпусу, а не только последние N).
+    ``sort="zerne_check"`` — выборочная проверка вердиктов ZernoSP:
+    неуверенные (ниже порога) + случайная выборка остальных.
     """
     if sort == "cleaning":
         return await _cleaning_feed(session, region_code=region_code, limit=limit)
+    if sort == "zerne_check":
+        return await _zerne_check_feed(session, region_code=region_code, limit=limit)
     fetch_limit = limit
     if sort == "zerne":
         fetch_limit = min(500, max(limit, limit * 4))
@@ -499,6 +503,67 @@ async def review_feed(
         items.sort(key=_zerne_sort_key)
         return items[:limit]
     return items
+
+
+#: Порог «неуверенного» вердикта ZernoSP для выборочной проверки (доля).
+DEFAULT_ZERNE_CHECK_UNCERTAIN = 0.8
+
+
+def _zerne_check_uncertain_threshold() -> float:
+    """Порог неуверенности: env ``ZERNE_CHECK_UNCERTAIN_THRESHOLD`` или 0.8."""
+    raw = os.getenv("ZERNE_CHECK_UNCERTAIN_THRESHOLD", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+            if 0.0 <= value <= 1.0:
+                return value
+        except ValueError:
+            pass
+        logger.warning(
+            "ЗЕРНО-проверка: ZERNE_CHECK_UNCERTAIN_THRESHOLD=%r — не число 0..1, беру %.2f",
+            raw,
+            DEFAULT_ZERNE_CHECK_UNCERTAIN,
+        )
+    return DEFAULT_ZERNE_CHECK_UNCERTAIN
+
+
+async def _zerne_check_feed(
+    session,
+    *,
+    region_code: Optional[str],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """Выборочная проверка вердиктов ZernoSP: неуверенные + случайная выборка.
+
+    Решение владельца 31.12.2026: владелец выборочно проверяет вердикты постов,
+    которые сортирует ZernoSP. Сначала — неуверенные (confidence ниже порога
+    ``ZERNE_CHECK_UNCERTAIN_THRESHOLD``, по умолчанию 0.8), затем случайная
+    выборка остальных: так видно и «где сеть сомневается», и «что она уверенно
+    решает на потоке».
+    """
+    import random
+
+    stmt = (
+        select(ContentClassification)
+        .where(ContentClassification.reviewed_at.is_(None))
+        .where(ContentClassification.source == "zerne")
+        .order_by(func.random())
+        .limit(max(limit * 5, 500))
+    )
+    if region_code:
+        stmt = stmt.where(ContentClassification.region_code == region_code)
+    rows = (await session.execute(stmt)).scalars().all()
+    if not rows:
+        return []
+    threshold = int(round(_zerne_check_uncertain_threshold() * 100))
+    uncertain = sorted(
+        [r for r in rows if (r.confidence or 0) < threshold],
+        key=lambda r: (r.confidence or 0),
+    )
+    rest = [r for r in rows if (r.confidence or 0) >= threshold]
+    random.shuffle(rest)
+    picked = (uncertain + rest)[:limit]
+    return await _attach_filter_decision(session, picked)
 
 
 async def _cleaning_feed(

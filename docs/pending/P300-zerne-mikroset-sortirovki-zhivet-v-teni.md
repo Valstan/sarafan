@@ -220,3 +220,23 @@
 * [Разбор задания 23.12](../experts/2026-12-23-zerne-rework.md).
 * [P298](P298-vesa-signalov-razbora-nastroit-na-tipovyh-tekstah.md) — тот же
   класс задачи на другой стороне (веса сигналов разбора предложений).
+
+## Обновление 31.12.2026 — вся сортировка на ZernoSP (ADR-0038)
+
+Решение владельца 31.12.2026 после чистки меток: переключить всю сортировку
+на ZernoSP; обучение оставить; давать владельцу выборочно проверять вердикты
+ZernoSP; после накопления правок владельца (порог 100) дообучать сеть.
+
+* Движок `modules/classifier/zerne/engine.py`, гейт `ZERNE_ENGINE_ENABLED=1`:
+  при включённом гейте вердикты волны (`prepublish`) и фоновой классификации
+  (`classify_pending_posts`) выносит ZernoSP — действие и тема, `source=zerne`,
+  `model=ZernoSP`, fail-open, свои вердикты сеть не дообучают.
+* Выборочная проверка: `review_feed(sort="zerne_check")` — сначала неуверенные
+  (confidence < 0.8), затем случайная выборка; переключатель «проверка
+  ZernoSP» в `/classifier`.
+* Дообучение: beat-таска `zerne_retrain_watch` (каждые полчаса) — при 100
+  правках (`outcome=correct`) с последнего переобучения ставит в очередь
+  `retrain_zerne`; кулдаун 6 ч; состояние —
+  `classifier_run/zerne/retrain_state.json`; недельное переобучение и
+  онлайн-хук остаются.
+* Откат — `ZERNE_ENGINE_ENABLED=0`.

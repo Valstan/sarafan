@@ -449,3 +449,27 @@ async def test_review_feed_cleaning_follows_queue_order(db_session, monkeypatch)
     monkeypatch.setattr(cleaning, "load_queue", lambda *a, **k: [{"lip": "1_20"}, {"lip": "1_10"}])
     feed = await service.review_feed(db_session, sort="cleaning", limit=10)
     assert [item["lip"] for item in feed] == ["1_20", "1_10"]
+
+
+@pytest.mark.asyncio
+async def test_review_feed_zerne_check_uncertain_first(db_session, monkeypatch):
+    from database.models_extended import ContentClassification
+
+    monkeypatch.setattr(service, "_attach_zerne_suggestions", lambda items: None)
+    for lip, confidence in (("1_1", 95), ("1_2", 40), ("1_3", 90)):
+        db_session.add(
+            ContentClassification(
+                lip=lip,
+                region_code="mi",
+                post_text=f"текст {lip}",
+                source="zerne",
+                model="ZernoSP",
+                verdict={"action": "publish", "theme": "новости"},
+                confidence=confidence,
+            )
+        )
+    await db_session.commit()
+
+    feed = await service.review_feed(db_session, sort="zerne_check", limit=2)
+    assert feed[0]["lip"] == "1_2"
+    assert len(feed) == 2
