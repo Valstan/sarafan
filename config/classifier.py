@@ -42,6 +42,8 @@ Env vars:
                               # (круг обновления метрик, 1..4; 1 = выключить)
   RATING_VIEWS_ALPHA=0.25     # показатель степени при просмотрах в рейтинге
                               # отбора; 0.5 = нынешняя post_popularity, 0 = охват
+  ZERNE_RATING_ENABLED=0      # рейтинг ZernoR (zerne-rating/3) вместо post_rating;
+                              # дефолт выкл, откат одной переменной
 """
 
 from __future__ import annotations

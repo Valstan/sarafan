@@ -672,10 +672,18 @@ async def _apply_quota(
 
         alpha = get_rating_views_alpha()
         rescued: list = []
+
+        def rating_of(post):
+            # ZernoR кладёт балл в пост один раз (rating_runtime); ключ есть у
+            # всех оценённых постов, даже если балл None (просмотры не измерены).
+            if isinstance(post, dict) and "_zerno_rating" in post:
+                return post.get("_zerno_rating")
+            return post_rating_of(post, alpha=alpha)
+
         kept, dropped = apply_theme_quota(
             selected,
             theme_of=theme_of,
-            rating_of=lambda p: post_rating_of(p, alpha=alpha),
+            rating_of=rating_of,
             shares=shares,
             published=published,
             slots=slots,
@@ -862,6 +870,15 @@ async def apply_wave_selection(
             }
             selected = [p for p in posts if post_lip(p) not in blocked_lips]
         removed = len(posts) - len(selected)
+
+        # ZernoR: один общий балл до квоты тем и сборщика сводки. Гейт
+        # ZERNE_RATING_ENABLED; при отказе остаётся прежняя формула.
+        try:
+            from modules.classifier.zerne.rating_runtime import attach_rating_scores
+
+            await attach_rating_scores(session, selected, region_code=region_code)
+        except Exception as exc:  # noqa: BLE001 — рейтинг не точка отказа
+            logger.warning("ZernoR rating failed — остаёмся на формуле: %s", exc)
 
         # Счётчики причин отсева — по отбору по вердиктам, до квоты.
         # ``безвердикта``: сколько убранных постов движок не судил вовсе. При

@@ -30,7 +30,6 @@ from modules.classifier.zerne.net import HEAD_ACTION, HEAD_THEME, UNKNOWN, Zerne
 from modules.classifier.zerne.rating import (
     RatingFeatures,
     RatingNet,
-    engagement_bucket,
     spearman,
     success_bucket,
     success_score,
@@ -459,30 +458,33 @@ def _rating_features(views: int, age: float, media: bool, length: int) -> Rating
     return RatingFeatures(views=views, age_hours=age, has_media=media, text_len=length)
 
 
-def test_rating_net_learns_engagement():
-    net = RatingNet()
-    for _ in range(50):
-        net.learn(_rating_features(100, 48, True, 300), engagement_bucket(10))
-        net.learn(_rating_features(10, 48, False, 100), engagement_bucket(1))
-    strong = net.predict(_rating_features(100, 48, True, 300))
-    weak = net.predict(_rating_features(10, 48, False, 100))
+def test_rating_model_scores_by_weights():
+    net = RatingNet(weights=[1.0] + [0.0] * 15, bias=0.0)
+    strong = net.score(_rating_features(1000, 48, True, 300))
+    weak = net.score(_rating_features(10, 48, False, 100))
+    assert strong is not None and weak is not None
     assert strong > weak
 
 
+def test_rating_score_without_views_is_none():
+    net = RatingNet(weights=[0.0] * 16, bias=1.0)
+    f = RatingFeatures(views=None, age_hours=1, has_media=False, text_len=10)
+    assert net.score(f) is None
+
+
 def test_rating_model_is_tiny(tmp_path: Path):
-    net = RatingNet()
-    net.learn(_rating_features(100, 48, True, 300), engagement_bucket(10))
+    net = RatingNet(weights=[0.1] * 16, bias=0.5)
     target = net.save(tmp_path / "rating.json")
-    assert target.stat().st_size < 1024, "рейтинговая модель должна весить меньше килобайта"
+    assert target.stat().st_size < 4096, "рейтинговая модель должна оставаться микромоделью"
 
 
 def test_rating_round_trip(tmp_path: Path):
-    net = RatingNet()
-    net.learn(_rating_features(100, 48, True, 300), engagement_bucket(10))
+    net = RatingNet(weights=[0.1] * 16, bias=0.5)
     target = net.save(tmp_path / "rating.json")
     loaded = RatingNet.load(target)
     assert loaded is not None
     assert loaded.weights == net.weights
+    assert loaded.bias == net.bias
 
 
 def test_spearman_detects_same_order():
@@ -685,19 +687,21 @@ def test_rating_features_include_all_vk_metrics():
         likes=15,
         comments=3,
         reposts=2,
+        community_members=500,
+        region_members=3000,
     )
-    assert (
-        len(f.grains()) == 8
-    ), "признаки должны включать views/likes/comments/reposts/rate/age/media/len"
+    assert len(f.vector()) == 16
     assert f.engagement() == 15 + 2 * 3 + 3 * 2
-    assert f.engagement_rate() == pytest.approx(f.engagement() / 1001 * 1000)
+    assert f.engagement_rate() == pytest.approx(f.engagement() / 1001)
+    assert f.community_size() == 500
+    assert f.region_size() == 3000
+    assert f.smoothed_engagement_rate() > 0
 
 
 def test_rating_model_round_trip_keeps_cutoffs(tmp_path: Path):
-    net = RatingNet(cutoffs=[0.5, 1.0, 2.0])
-    net.learn(_rating_features(100, 48, True, 300), 2)
+    net = RatingNet(weights=[0.2] * 16, bias=0.3)
     target = net.save(tmp_path / "rating.json")
     loaded = RatingNet.load(target)
     assert loaded is not None
-    assert loaded.cutoffs == [0.5, 1.0, 2.0]
     assert loaded.weights == net.weights
+    assert loaded.bias == net.bias

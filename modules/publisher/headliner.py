@@ -49,6 +49,8 @@ def headliner_enabled(region_config_json: Optional[dict]) -> bool:
 def _rating(post: Dict[str, Any]) -> Optional[float]:
     # Разбор счётчиков переехал в utils.post_utils.post_rating_of: тем же ключом
     # ранжирует квота тем, а две копии одного ранжирования разошлись бы молча.
+    if isinstance(post, dict) and "_zerno_rating" in post:
+        return post.get("_zerno_rating")
     from config.classifier import get_rating_views_alpha
     from utils.post_utils import post_rating_of
 

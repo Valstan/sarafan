@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2027-01-01",
+  "updated_at": "2027-01-02",
   "description": "Каталог локальных нейросетей САРАФАНА (ЗЕРНО): версия, формат, исходники, модель, обучение, развёртывание и обновление.",
   "legacy_formats": [
     "zerne-linear/1",
@@ -304,23 +304,26 @@
     {
       "id": "zernor",
       "name": "ZernoR",
-      "version": "0.1.0",
-      "status": "experimental",
-      "format": "zerne-rating/2",
-      "purpose": "Рейтинговая микросеть (эксперимент): оценка поста по признакам; в боевой контур не введена (P300).",
+      "version": "1.0.0",
+      "status": "prod",
+      "format": "zerne-rating/3",
+      "purpose": "Рейтинг постов для отбора и сортировки: один общий балл из охвата, лайков, комментариев, репостов, возраста, медиа, длины текста и размера сообщества/района; сглаживает малую выборку и не даёт крупным сообществам монополии.",
       "model_path": "classifier_run/zerne/rating.json",
-      "model_sha256": "5c683a66c7f7de9e22485d36a837f9d3d5a175ec5875d3650116f81f753c3729",
-      "model_bytes": 476,
-      "model_note": "Эксперимент; базовую оценку «по просмотрам» не превзошла (P300).",
+      "model_sha256": "1b6067b6c47ecb616060e5edd64e86a7d5c8d0ff6c47bdc161e55927ab94a0fc",
+      "model_bytes": 702,
+      "model_note": "Модель 02.01.2027, 702 Б; линейная ridge-модель по 16 нормализованным признакам; цель — относительный успех поста в районе+теме; без измеренных просмотров score=None (в хвост).",
       "sources": [
         "modules/classifier/zerne/rating.py",
+        "modules/classifier/zerne/rating_runtime.py",
         "modules/classifier/zerne/net.py",
         "scripts/zerne_rating_train.py",
         "tests/test_classifier/test_zerne.py",
+        "tests/test_classifier/test_zerne_rating_runtime.py",
         "docs/ZERNO.md"
       ],
       "watched": [
         "modules/classifier/zerne/rating.py",
+        "modules/classifier/zerne/rating_runtime.py",
         "scripts/zerne_rating_train.py"
       ],
       "card": "neural_nets/ZernoR.md",
@@ -328,28 +331,47 @@
         "neural_nets/ZernoR.md",
         "docs/ZERNO.md"
       ],
-      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_rating_train.py",
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_rating_train.py --days 45 --holdout-days 7 --limit 200000 --report logs\\zerne_rating_report.json",
       "deploy": {
         "env": [
-          "не включена в контур (P300)"
+          "ZERNE_RATING_ENABLED=1",
+          "ZERNE_RATING_PATH=classifier_run/zerne/rating.json (опционально)"
         ],
-        "restart": [],
-        "health": [],
-        "smoke": []
+        "restart": [
+          "setka-celery-worker",
+          "setka-celery-worker-wave",
+          "setka"
+        ],
+        "health": [
+          "GET /api/health/full → 200 healthy"
+        ],
+        "smoke": [
+          ".\\venv\\Scripts\\python.exe scripts\\smoke_test.py --region mi --theme novost"
+        ]
       },
-      "rollback": "не применяется (эксперимент).",
+      "rollback": "ZERNE_RATING_ENABLED=0 — мгновенный откат на post_rating; модель можно оставить.",
       "eval": {
-        "holdout_spearman": 0.6925,
-        "baseline_spearman": 0.3705,
-        "bucket_accuracy": 0.464,
-        "note": "в контур не введена"
+        "holdout_days": 7,
+        "rows": 24612,
+        "spearman_model": 0.7629,
+        "spearman_post_rating": 0.7453,
+        "spearman_views_baseline": 0.2725,
+        "top3_target_model": 0.8243,
+        "top3_target_post_rating": 0.8048,
+        "top3_target_views": 0.6985,
+        "note": "holdout последних 7 дней; цель — относительный успех в районе+теме; сравнение с действующей post_rating и baseline только по просмотрам"
       },
-      "updated_at": "2027-01-01",
+      "updated_at": "2027-01-02",
       "version_history": [
         {
           "version": "0.1.0",
           "date": "2027-01-01",
           "note": "Каталог заведён; эксперимент ZernoR."
+        },
+        {
+          "version": "1.0.0",
+          "date": "2027-01-02",
+          "note": "ZernoR v3: формат zerne-rating/3, 16 нормализованных признаков + размер сообщества/района, ridge-модель; holdout Spearman 0.7629 против post_rating 0.7453; введена в контур отбора через ZERNE_RATING_ENABLED"
         }
       ]
     }
