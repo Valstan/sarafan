@@ -1,0 +1,357 @@
+{
+  "schema": 1,
+  "updated_at": "2027-01-01",
+  "description": "Каталог локальных нейросетей САРАФАНА (ЗЕРНО): версия, формат, исходники, модель, обучение, развёртывание и обновление.",
+  "legacy_formats": [
+    "zerne-linear/1",
+    "zerne/3"
+  ],
+  "networks": [
+    {
+      "id": "zernosp",
+      "name": "ZernoSP",
+      "version": "1.0.0",
+      "status": "prod",
+      "format": "zernosp/1",
+      "purpose": "Сортировка постов: действие publish/delete/hold и тема; движок классификатора (ZERNE_ENGINE_ENABLED=1), фильтр уверенного delete и подсказка в ленте.",
+      "model_path": "classifier_run/zerne/model.zrn",
+      "model_sha256": "afe144b8b08dbdf44bcaf4ed68145495f2693f17e668154ae3dc3b7a14b9dc7b",
+      "model_bytes": 30982471,
+      "model_note": "Снимок на 2027-01-01; живая модель обновляется онлайн-хуком и недельным переобучением — sha256 справочный.",
+      "sources": [
+        "modules/classifier/zerne/sortpost.py",
+        "modules/classifier/zerne/net.py",
+        "modules/classifier/zerne/linear.py",
+        "modules/classifier/zerne/grains.py",
+        "modules/classifier/zerne/corpus.py",
+        "modules/classifier/zerne/engine.py",
+        "modules/classifier/zerne/filter.py",
+        "modules/classifier/zerne/hook.py",
+        "modules/classifier/zerne/cleaning.py",
+        "modules/classifier/zerne/retrain.py",
+        "modules/classifier/zerne/store.py",
+        "modules/classifier/zerne/__init__.py",
+        "modules/classifier/schema.py",
+        "modules/classifier/prepublish.py",
+        "modules/classifier/service.py",
+        "modules/classifier/enforce.py",
+        "modules/classifier/selection.py",
+        "utils/post_utils.py",
+        "scripts/zerne_train.py",
+        "scripts/zerne_cleaning.py",
+        "tests/test_classifier/test_zerne_sortpost.py",
+        "tests/test_classifier/test_zerne_engine.py",
+        "docs/ZERNO.md",
+        "docs/adr/0031-zerne-mikroset-sortirovki-postov.md",
+        "docs/adr/0034-zerno-sortpost-logistika-kontekst.md",
+        "docs/adr/0035-zerne-online-learning-mistakes.md",
+        "docs/adr/0036-zerne-filter-mode.md",
+        "docs/adr/0037-zerne-label-cleaning-queue.md",
+        "docs/adr/0038-zerne-global-sort.md",
+        "docs/pending/P300-zerne-mikroset-sortirovki-zhivet-v-teni.md"
+      ],
+      "watched": [
+        "modules/classifier/zerne/sortpost.py",
+        "modules/classifier/zerne/net.py",
+        "modules/classifier/zerne/linear.py",
+        "modules/classifier/zerne/grains.py",
+        "modules/classifier/zerne/corpus.py",
+        "modules/classifier/zerne/engine.py",
+        "modules/classifier/zerne/filter.py",
+        "modules/classifier/zerne/hook.py",
+        "modules/classifier/zerne/cleaning.py",
+        "modules/classifier/zerne/retrain.py",
+        "scripts/zerne_train.py"
+      ],
+      "card": "neural_nets/ZernoSP.md",
+      "docs": [
+        "neural_nets/ZernoSP.md",
+        "docs/ZERNO.md"
+      ],
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_train.py --sortpost --limit 500000 --holdout-days 7 --epochs 3 --alpha 1e-4 --loss ovr --operator-weight 2.0 --compare-model classifier_run\\zerne\\model.zrn",
+      "deploy": {
+        "env": [
+          "ZERNE_ENGINE_ENABLED=1",
+          "ZERNE_FILTER_ENABLED=1",
+          "ZERNE_FILTER_THRESHOLD=0.95",
+          "ZERNE_MODEL_PATH=classifier_run/zerne/model.zrn (опционально)"
+        ],
+        "restart": [
+          "setka-celery-worker",
+          "setka-celery-worker-wave",
+          "setka"
+        ],
+        "health": [
+          "GET /api/health/full → 200 healthy"
+        ],
+        "smoke": [
+          ".\\venv\\Scripts\\python.exe scripts\\smoke_test.py --region mi --theme novost"
+        ]
+      },
+      "rollback": "ZERNE_ENGINE_ENABLED=0; вернуть model.zrn из model.zrn.bak или переобучить.",
+      "eval": {
+        "holdout": "20–27.12.2026",
+        "action": 0.847,
+        "theme": 0.736,
+        "note": "активная модель 01.01.2027; донорское правило даёт 278/280 нелокальных постов донора → delete"
+      },
+      "updated_at": "2027-01-01",
+      "version_history": [
+        {
+          "version": "1.0.0",
+          "date": "2027-01-01",
+          "note": "Каталог заведён; активная модель после правила донора «Первый Малмыжский»."
+        }
+      ]
+    },
+    {
+      "id": "zernodc",
+      "name": "ZernoDC",
+      "version": "1.0.0",
+      "status": "prod",
+      "format": "zernodc/1",
+      "purpose": "Категоризация сообществ-доноров Discovery: 17 категорий (16 AI + union), softmax по признакам названия/описания/10 последних постов.",
+      "model_path": "classifier_run/zerne/discovery.zrn",
+      "model_sha256": "fca8b853c1f693939189644b2825ad6d1e1fa11be4593e75134916f96a3089f9",
+      "model_bytes": 1252557,
+      "model_note": "Статичная модель; переобучение — scripts/zerne_discovery_train.py.",
+      "sources": [
+        "modules/classifier/zerne/discovery.py",
+        "scripts/zerne_discovery_train.py",
+        "modules/discovery/ai_categorizer.py",
+        "tests/test_classifier/test_zerne_discovery.py",
+        "docs/ZERNO.md",
+        "docs/experts/2027-01-01-zerne-discovery.md"
+      ],
+      "watched": [
+        "modules/classifier/zerne/discovery.py",
+        "scripts/zerne_discovery_train.py"
+      ],
+      "card": "neural_nets/ZernoDC.md",
+      "docs": [
+        "neural_nets/ZernoDC.md",
+        "docs/ZERNO.md"
+      ],
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_discovery_train.py",
+      "deploy": {
+        "env": [
+          "DISCOVERY_ENGINE=zerne",
+          "ZERNE_DISCOVERY_MODEL_PATH=classifier_run/zerne/discovery.zrn (опционально)"
+        ],
+        "restart": [
+          "setka-celery-worker",
+          "setka-celery-worker-wave",
+          "setka"
+        ],
+        "health": [
+          "GET /api/health/full → 200 healthy"
+        ],
+        "smoke": [
+          "recheck/discovery: logs discovery-recheck-nightly"
+        ]
+      },
+      "rollback": "DISCOVERY_ENGINE=minimax (или значение по умолчанию); модель discovery.zrn можно оставить.",
+      "eval": {
+        "holdout": 622,
+        "accuracy": 0.691,
+        "top20_by_margin": 0.984
+      },
+      "updated_at": "2027-01-01",
+      "version_history": [
+        {
+          "version": "1.0.0",
+          "date": "2027-01-01",
+          "note": "Каталог заведён; модель ZernoDC в бою с 01.01.2027 00:40."
+        }
+      ]
+    },
+    {
+      "id": "zernocv",
+      "name": "ZernoCV",
+      "version": "0.1.0",
+      "status": "prod",
+      "format": "zernocnv/1",
+      "purpose": "LLM-стадия конвейера сайтов: accept/reject и рубрика сайта (section); заголовок — первая строка поста, текст исходный.",
+      "model_path": "classifier_run/zerne/conveyor.zrn",
+      "model_sha256": "a5ece125cf51f33b10bec1015ed24430a7e2de2a2d368ed7125622d03a5dde13",
+      "model_bytes": 946494,
+      "model_note": "Модель 01.01.2027; рубрики «Культуры» слабые — P308.",
+      "sources": [
+        "modules/classifier/zerne/conveyor.py",
+        "modules/conveyor/section_hints.py",
+        "modules/conveyor/classify.py",
+        "modules/conveyor/runner.py",
+        "scripts/zerne_conveyor_train.py",
+        "tests/test_classifier/test_zerne_conveyor.py",
+        "docs/ZERNO.md",
+        "docs/experts/2027-01-01-zernocv-conveyor.md",
+        "docs/pending/P308-zernocv-rubriki-kultury-i-kachestvo.md"
+      ],
+      "watched": [
+        "modules/classifier/zerne/conveyor.py",
+        "modules/conveyor/section_hints.py",
+        "scripts/zerne_conveyor_train.py"
+      ],
+      "card": "neural_nets/ZernoCV.md",
+      "docs": [
+        "neural_nets/ZernoCV.md",
+        "docs/ZERNO.md"
+      ],
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_conveyor_train.py --model classifier_run\\zerne\\conveyor.zrn --report logs\\zerne_conveyor_report.json",
+      "deploy": {
+        "env": [
+          "CONVEYOR_ENGINE=zerne",
+          "ZERNE_CONVEYOR_MODEL_PATH=classifier_run/zerne/conveyor.zrn (опционально)"
+        ],
+        "restart": [
+          "setka-celery-worker"
+        ],
+        "health": [
+          "GET /api/health/full → 200 healthy"
+        ],
+        "smoke": [
+          "конвейер: задачи run_content_conveyor в 9:20/14:20/19:20; logs celery-worker.log"
+        ]
+      },
+      "rollback": "CONVEYOR_ENGINE=minimax (прежний путь LLM) или CONVEYOR_ENGINE=deepseek.",
+      "eval": {
+        "holdout": 337,
+        "action": 0.81,
+        "section": 0.54,
+        "note": "vmalmyzhe 85.3%/61%, kultura 71.6%/14%; P308"
+      },
+      "updated_at": "2027-01-01",
+      "version_history": [
+        {
+          "version": "0.1.0",
+          "date": "2027-01-01",
+          "note": "Первая версия ZernoCV; PR #1492."
+        }
+      ]
+    },
+    {
+      "id": "zernoaj",
+      "name": "ZernoAJ",
+      "version": "0.1.0",
+      "status": "prod",
+      "format": "zernoadj/1",
+      "purpose": "Судья рекламных заявок ad_cabinet: бинарный is_ad в серой зоне алгоритма (score 0..3); режим assist.",
+      "model_path": "classifier_run/zerne/adjudge.zrn",
+      "model_sha256": "4aab67bc2bbd7fc6fe7b53b98ddfad8ffe8643406cb1e742e5d229964e6f2da6",
+      "model_bytes": 91589,
+      "model_note": "Метки из inbound route и ad_network_verdicts; серая зона мала — P309.",
+      "sources": [
+        "modules/classifier/zerne/adjudge.py",
+        "modules/ad_cabinet/neural_classifier.py",
+        "modules/ad_cabinet/classifier.py",
+        "scripts/zerne_adjudge_train.py",
+        "tests/test_classifier/test_zerne_adjudge.py",
+        "docs/ZERNO.md",
+        "docs/experts/2027-01-01-zernoaj-adjudge.md",
+        "docs/pending/P309-zernoaj-metki-i-kachestvo.md"
+      ],
+      "watched": [
+        "modules/classifier/zerne/adjudge.py",
+        "scripts/zerne_adjudge_train.py"
+      ],
+      "card": "neural_nets/ZernoAJ.md",
+      "docs": [
+        "neural_nets/ZernoAJ.md",
+        "docs/ZERNO.md"
+      ],
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_adjudge_train.py --model classifier_run\\zerne\\adjudge.zrn --report logs\\zerne_adjudge_report.json",
+      "deploy": {
+        "env": [
+          "AD_NEURAL_MODE=assist",
+          "AD_NEURAL_ENGINE=zerne",
+          "ZERNE_ADJ_MODEL_PATH=classifier_run/zerne/adjudge.zrn (опционально)"
+        ],
+        "restart": [
+          "setka-celery-worker",
+          "setka-celery-worker-ads"
+        ],
+        "health": [
+          "GET /api/health/full → 200 healthy"
+        ],
+        "smoke": [
+          "скан ad_cabinet: задачи scan_suggested_ads (:25/:55) и scan_inbound_dm_ads (:05/:35)"
+        ]
+      },
+      "rollback": "AD_NEURAL_ENGINE=llm или AD_NEURAL_MODE=off; LLM-путь сохранён.",
+      "eval": {
+        "holdout": 176,
+        "accuracy": 0.903,
+        "precision": 0.478,
+        "recall": 0.688,
+        "grey": {
+          "total": 21,
+          "tp": 3,
+          "tn": 16,
+          "fp": 0,
+          "fn": 2
+        },
+        "note": "P309"
+      },
+      "updated_at": "2027-01-01",
+      "version_history": [
+        {
+          "version": "0.1.0",
+          "date": "2027-01-01",
+          "note": "Первая версия ZernoAJ; PR #1493."
+        }
+      ]
+    },
+    {
+      "id": "zernor",
+      "name": "ZernoR",
+      "version": "0.1.0",
+      "status": "experimental",
+      "format": "zerne-rating/2",
+      "purpose": "Рейтинговая микросеть (эксперимент): оценка поста по признакам; в боевой контур не введена (P300).",
+      "model_path": "classifier_run/zerne/rating.json",
+      "model_sha256": "5c683a66c7f7de9e22485d36a837f9d3d5a175ec5875d3650116f81f753c3729",
+      "model_bytes": 476,
+      "model_note": "Эксперимент; базовую оценку «по просмотрам» не превзошла (P300).",
+      "sources": [
+        "modules/classifier/zerne/rating.py",
+        "modules/classifier/zerne/net.py",
+        "scripts/zerne_rating_train.py",
+        "tests/test_classifier/test_zerne.py",
+        "docs/ZERNO.md"
+      ],
+      "watched": [
+        "modules/classifier/zerne/rating.py",
+        "scripts/zerne_rating_train.py"
+      ],
+      "card": "neural_nets/ZernoR.md",
+      "docs": [
+        "neural_nets/ZernoR.md",
+        "docs/ZERNO.md"
+      ],
+      "train_command": ".\\venv\\Scripts\\python.exe scripts\\zerne_rating_train.py",
+      "deploy": {
+        "env": [
+          "не включена в контур (P300)"
+        ],
+        "restart": [],
+        "health": [],
+        "smoke": []
+      },
+      "rollback": "не применяется (эксперимент).",
+      "eval": {
+        "holdout_spearman": 0.6925,
+        "baseline_spearman": 0.3705,
+        "bucket_accuracy": 0.464,
+        "note": "в контур не введена"
+      },
+      "updated_at": "2027-01-01",
+      "version_history": [
+        {
+          "version": "0.1.0",
+          "date": "2027-01-01",
+          "note": "Каталог заведён; эксперимент ZernoR."
+        }
+      ]
+    }
+  ]
+}
