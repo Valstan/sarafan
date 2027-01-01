@@ -489,6 +489,34 @@ MiniMax/DeepSeek остаются доступными значениями дв
 без `ai_category` пока не заполнялись; подбор новых доноров (rolling
 discovery) по-прежнему выключен.
 
+## 14. ZernoCV — локальная микросеть LLM-стадии конвейера сайтов (01.01.2027)
+
+**Зачем.** LLM-стадия конвейера (`modules/conveyor/classify.py`) с 31.12.2026
+молчит (MiniMax исчерпан, DeepSeek 402); в `conveyor_deliveries` — 200 `failed`,
+166 без вердикта (vmalmyzhe 142, kultura 56, kazanskaya 2).
+
+**Что делает.** `modules/classifier/zerne/conveyor.py` — линейные головы над
+хешированными признаками: текст (слова, биграммы, маркеры, форма) + контекст
+`site`, `theme`, `owner`, `region`, `media`, решение ZernoSP и подсказки рубрик
+по местным названиям (`modules/conveyor/section_hints.py`). Голова `action` —
+accept/reject; `section` — рубрика как `<site>:<slug>` (`__none__` — без рубрики).
+Формат `zernocnv/1` (JSON + int16-веса zlib+base64), модель ~0,95 МБ.
+
+**Чего не делает.** Не переписывает текст и не генерирует заголовок (генерация —
+не для линейной сети): заголовок — первая строка/предложение поста
+(`fallback_title`), текст — исходный. Редактура LLM теряется.
+
+**Обучение.** `scripts/zerne_conveyor_train.py`: 1683 размеченных поста из
+`conveyor_deliveries` (accept 901, reject 782; время-разрез 80/20), веса
+`--reject-weight 1.5`, `--site-accept-weight kultura=2.0`, 10 эпох, 2^18 корзин.
+Holdout 337: action **81,0 %** (vmalmyzhe 85,3 %, kultura 71,6 %), section 54 %
+(vmalmyzhe 61 %, kultura 14 % — мало данных: 112 accept на 31 рубрику).
+
+**Включение.** `CONVEYOR_ENGINE=zerne` в env; без модели — `zerne:no_model`
+(fail-open в failed, не в rejected). Отказ локальной модели — `zerne_reject:`
+(в `_DECISION_PREFIXES`, считается решением, а не сбоем). Откат —
+`CONVEYOR_ENGINE=minimax` (старый путь).
+
 ## 13. Правило донора «только свой район» (Первый Малмыжский, 01.01.2027)
 
 **Решение владельца:** из сообщества-донора «Первый Малмыжский» (VK

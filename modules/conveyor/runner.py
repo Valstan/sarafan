@@ -48,7 +48,7 @@ DEFAULT_PACE_SECONDS = 1.0
 # это различать: строка «manual_reject» читается как «оператор отказал»,
 # «llm_reject» — «модель отказала». Смешав их, разбор «почему этой новости нет
 # на сайте» через месяц будет врать о том, кто принял решение.
-_DECISION_PREFIXES = ("llm_reject", "manual_reject")
+_DECISION_PREFIXES = ("llm_reject", "manual_reject", "zerne_reject")
 
 
 def _manual_reason(refusal: Optional[str]) -> str:
@@ -381,6 +381,7 @@ async def _process_one(
                 post,
                 sections=sections,
                 rules=rules,
+                site=site_key,
             )
         except Exception as e:  # pragma: no cover — защитный контур
             logger.warning("конвейер %s: классификация упала на %s: %s", site_key, lip, e)
