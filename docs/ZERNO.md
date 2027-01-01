@@ -426,6 +426,7 @@ ML-библиотек), но **математическая основа — к�
 * Код: `modules/classifier/zerne/`; скрипты: `scripts/zerne_train.py`,
   `scripts/zerne_cleaning.py`, `scripts/zerne_rating_train.py`.
 * Тесты: `tests/test_classifier/test_zerne*.py`, `tests/test_infra/` (инфраструктура).
+* Каталог локальных нейросетей: `neural_nets/README.md` (версии, карточки, развёртывание, гейт `scripts/neural_nets_gate.py`).
 * Мозг: G827–G831 (пять граблей хешированных классификаторов), письмо
   `mailbox/to-brain/2026-12-31-zerne-knowledge-base.md` (эта карточка в
   переносимом виде) и дополнение `mailbox/to-brain/2026-12-31-zerne-provenance.md`

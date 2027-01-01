@@ -108,6 +108,16 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+      # Гейт каталога нейросетей: изменение watched-файлов сети без поднятия
+      # версии в neural_nets/catalog.json — красный. Новый формат модели без
+      # записи в каталоге — тоже красный.
+      - id: neural-catalog
+        name: neural catalog (версия + карточка сети)
+        entry: python scripts/neural_nets_gate.py --scope commit
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
       # Гейт потолков служебных файлов памяти (мандат brain 30.11, D-265).
       # Потолок, который никто не проверяет, — не потолок, а пожелание: файл
       # растёт, пока кто-то не посмотрит. У каждого файла свой хозяин: потолок

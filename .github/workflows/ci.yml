@@ -126,6 +126,13 @@ jobs:
       - name: Memory ceilings gate
         run: python scripts/memory_ceilings_gate.py --verbose
 
+      # Гейт каталога нейросетей: версия сети поднята при изменении её watched-
+      # файлов, новый формат модели заведён в neural_nets/catalog.json.
+      - name: Neural nets catalog gate
+        env:
+          NEURAL_GATE_BASE: origin/main
+        run: python scripts/neural_nets_gate.py --scope commit --verbose
+
       - name: Run unit tests
         run: |
           python -m pytest tests/ -q --cov=modules --cov=tasks --cov=config \

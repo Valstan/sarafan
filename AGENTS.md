@@ -186,6 +186,23 @@ pre-commit + CI) ловит отказ того же класса с друго�
 
 ---
 
+## Каталог локальных нейросетей
+
+Новая или изменённая локальная нейросеть (модель, формат, признаки, обучение)
+обязана быть в каталоге [`neural_nets/`](neural_nets/README.md): запись в
+`neural_nets/catalog.json` (версия semver, формат, исходники, watched-файлы,
+путь и sha256 модели, окружение, откат) и карточка `neural_nets/<Сеть>.md`.
+Изменение watched-файла сети без поднятия версии — красный гейт
+`scripts/neural_nets_gate.py` (pre-commit + отдельный шаг CI). Порядок
+обновления: `scripts/neural_catalog.py bump <id> <major|minor|patch>` →
+`hash` (если модель заменена) → карточка/`docs/ZERNO.md` → `pytest`/
+`pre-commit` → выкатка по карточке. Развёртывание на другом устройстве и
+версионирование — [`neural_nets/README.md`](neural_nets/README.md). Модели в
+git не лежат (`classifier_run/` в `.gitignore`); перенос — `scripts/neural_catalog.py bundle`.
+Переносимое изменение/новая сеть — письмом в Мозг (`mailbox/to-brain/`).
+
+---
+
 ## Автономия под гейтами (#027)
 
 Brain-мандат [#027](../brain_matrica/cross-project-ideas/ideas/027-gate-replaced-autonomy.md) (2026-06-06): **человеческий «окей на дифф/мерж/деплой» заменён автоматическими гейтами.** Не «убрать проверку», а «заменить ритуал на машинную проверку»: автономия безопасна ⟺ гейты сильны.
