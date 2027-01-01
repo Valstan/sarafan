@@ -489,6 +489,35 @@ MiniMax/DeepSeek остаются доступными значениями дв
 без `ai_category` пока не заполнялись; подбор новых доноров (rolling
 discovery) по-прежнему выключен.
 
+## 15. ZernoAJ — локальный судья рекламных заявок (ad_cabinet, 01.01.2027)
+
+**Зачем.** Нейросетевой судья `modules/ad_cabinet/neural_classifier.py` не работал
+с 31.12.2026 (MiniMax/DeepSeek), `AD_NEURAL_MODE` выключен — серую зону решал
+алгоритм. ZernoAJ отвечает `is_ad` по тексту и оценке алгоритма (`score` +
+категории причин).
+
+**Устройство.** `modules/classifier/zerne/adjudge.py`: `AdJudgeNet` — бинарная
+линейная голова `ad` / `not_ad`, формат `zernoadj/1` (2^18 корзин, int16, ~0,09 МБ);
+признаки — текст (FeatureSpace ZernoSP) + `score` (0..9) + категории причин
+(контакт / ссылка / оффер / коммерческий скор / разбор сети).
+
+**Обучение.** `scripts/zerne_adjudge_train.py`:
+`ad_requests` origin=inbound_dm (метка по `route`: ad_cabinet/notifications) +
+последние `ad_network_verdicts` (ad_request → ad, regular/trash → not_ad, hold
+исключено; вес оператора 2.0), положительный вес 3.0; 878 строк, время-разрез 80/20.
+Holdout 176: accuracy 90,3 %, precision 47,8 %, recall 68,8 %; **серая зона**
+(21 строка): tp 3, tn 16, fp 0, fn 2 — точность 90,5 %, precision 100 %, recall 60 %;
+verdict-only серая зона (10): tp 2, tn 7, fn 1.
+
+**Включение.** `AD_NEURAL_ENGINE=zerne` + `AD_NEURAL_MODE=assist` в env; модель
+`classifier_run/zerne/adjudge.zrn`. Без модели/ошибке — `None`, решает алгоритм
+(fail-open). Откат — `AD_NEURAL_ENGINE=llm` или `AD_NEURAL_MODE=off`.
+
+**Границы.** Модель бинарная (не ведёт переписку и не судит предложки сети —
+там `AD_NETWORK_ENGINE=algo`); метки из `route` алгоритма и вердиктов сети
+не идеальны, серая зона мала (P309); `assist` только добавляет заявку в серой зоне,
+не ветошит алгоритмичные.
+
 ## 14. ZernoCV — локальная микросеть LLM-стадии конвейера сайтов (01.01.2027)
 
 **Зачем.** LLM-стадия конвейера (`modules/conveyor/classify.py`) с 31.12.2026

@@ -143,6 +143,7 @@
 
 ## 🟡 Техдолги
 
+- **P309** [🟡 ZernoAJ: метки и качество судьи рекламных заявок](pending/P309-zernoaj-metki-i-kachestvo.md) · `⏱ 2027-01-01 · snooze 0 · fresh`
 - **P308** [🟡 ZernoCV: рубрики «Культуры» и качество классификации конвейера](pending/P308-zernocv-rubriki-kultury-i-kachestvo.md) · `⏱ 2027-01-01 · snooze 0 · fresh`
 - **P307** [🟡 `local_status.py`: бэклог постов без вердикта падает на несуществующей `a.created_at`](pending/P307-local-status-posts-without-verdict-created-at.md) · `⏱ 2027-01-01 · snooze 0 · fresh`
 - **P306** [✅ ~~🟡 Адаптивный диспетчер потерял слот 11:40: `already_dispatched` без волны~~ — закрыто в PR #1484: скан вынесен в очередь `ads`](pending/P306-adaptivnyy-dispetcher-poteryal-slot-11-40.md) · `⏱ 2026-12-28 · snooze 0 · closed`

@@ -66,6 +66,19 @@ MODE_ASSIST = "assist"
 MODE_ASSIST_VETO = "assist_veto"
 DEFAULT_MODE = MODE_OFF
 
+#: Движок судьи (env ``AD_NEURAL_ENGINE``): ``llm`` — прежний MiniMax/DeepSeek,
+#: ``zerne`` — локальная ZernoAJ. Дефолт — ``llm``, пока в бою не включён локальный.
+ENGINE_LLM = "llm"
+ENGINE_ZERNE = "zerne"
+DEFAULT_ENGINE = ENGINE_LLM
+
+
+def engine() -> str:
+    """Движок нейросетевого судьи (``AD_NEURAL_ENGINE``)."""
+    raw = (os.getenv("AD_NEURAL_ENGINE") or DEFAULT_ENGINE).strip().lower()
+    return raw if raw in (ENGINE_LLM, ENGINE_ZERNE) else DEFAULT_ENGINE
+
+
 #: Доля сомнения: насколько уверен в ответе движок. Ниже — ответ не принимаем.
 MIN_CONFIDENCE = 60
 
@@ -211,6 +224,8 @@ async def judge(
     *,
     post_key: Optional[str] = None,
     timeout: float = 45.0,
+    score: Optional[int] = None,
+    reasons: Optional[list] = None,
 ) -> Optional[Dict[str, Any]]:
     """Спросить движок: это рекламная заявка?
 
@@ -228,6 +243,36 @@ async def judge(
 
     if post_key and already_judged(post_key):
         return None
+
+    if engine() == ENGINE_ZERNE:
+        # Локальная ZernoAJ: LLM не зовём. Модели нет/ошибка → None,
+        # решает алгоритм (fail-open, как и при отказе прежнего движка).
+        try:
+            from modules.classifier.zerne.adjudge import load_cached
+
+            net = load_cached()
+            if net is None:
+                logger.info("ad neural: ZernoAJ модель не найдена — решает алгоритм")
+                return None
+            decision = net.decide(prompt_text, {"score": score, "reasons": reasons or []})
+            confidence = int(round(float(decision.get("confidence") or 0.0) * 100))
+            if confidence < MIN_CONFIDENCE:
+                logger.info(
+                    "ad neural: ZernoAJ уверенность %s%% ниже порога — решает алгоритм",
+                    confidence,
+                )
+                return None
+            is_ad = bool(decision.get("is_ad"))
+            if post_key:
+                mark_judged(post_key)
+            return {
+                "is_ad": is_ad,
+                "confidence": confidence,
+                "reason": "ZernoAJ: рекламная заявка" if is_ad else "ZernoAJ: не реклама",
+            }
+        except Exception as e:  # noqa: BLE001 — судья не точка отказа
+            logger.warning("ad neural: ZernoAJ не отработал (%s) — решает алгоритм", e)
+            return None
 
     try:
         from modules.classifier import headless
