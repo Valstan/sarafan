@@ -12,7 +12,7 @@
 - Monitoring: `/metrics` + `config/prometheus.yml`
 - **Агентный слой:** `gateway_mcp/` (реестр инструментов, цикл агента, профили)
 - **Локальный стенд (Windows):** `infra/windows/` (замена systemd-юнитов)
-- **Микросети ЗЕРНО:** `modules/classifier/zerne/` — ZernoSP (сортировка постов), ZernoDC (категория сообществ-доноров), ZernoR (рейтинг); `scripts/zerne_train.py`, `scripts/zerne_rating_train.py`, `scripts/zerne_discovery_train.py`; карточка — [docs/ZERNO.md](ZERNO.md), решения — [ADR-0031](adr/0031-zerne-mikroset-sortirovki-postov.md)…[ADR-0038](adr/0038-zerne-global-sort.md)
+- **Микросети ЗЕРНО:** `modules/classifier/zerne/` — ZernoSP (сортировка постов), ZernoDC (категория сообществ-доноров), ZernoR (рейтинг, `rating_runtime.py` — контекст и врезка в конвейер); `scripts/zerne_train.py`, `scripts/zerne_rating_train.py`, `scripts/zerne_discovery_train.py`; карточка — [docs/ZERNO.md](ZERNO.md), решения — [ADR-0031](adr/0031-zerne-mikroset-sortirovki-postov.md)…[ADR-0039](adr/0039-zerno-rating-v3.md)
 
 ## 2) Потоки данных (основные)
 

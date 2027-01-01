@@ -362,6 +362,10 @@ class BulletinBuilder:
         now_ts = time.time()
 
         def get_score(post_data):
+            # ZernoR (rating_runtime) кладёт один общий балл в пост; без него —
+            # прежняя формула, чтобы старые вызовы/тесты не меняли поведение.
+            if isinstance(post_data, dict) and "_zerno_rating" in post_data:
+                return post_data.get("_zerno_rating")
             views = post_data.get("views")
             if isinstance(views, dict):
                 views = views.get("count")

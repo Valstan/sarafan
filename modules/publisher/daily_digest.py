@@ -101,6 +101,18 @@ def _rating(row: Any) -> float:
     return float(value) if value is not None else -1.0
 
 
+async def _zerno_scores_for_rows(
+    session: Any, region_code: str, rows: Sequence[Any]
+) -> Dict[str, Any]:
+    """Один рейтинг ZernoR на строки аудита; пусто — гейт выкл/нет модели."""
+    try:
+        from modules.classifier.zerne.rating_runtime import score_audit_rows
+
+        return await score_audit_rows(session, rows, region_code=region_code)
+    except Exception:  # noqa: BLE001 — сборник не точка отказа
+        return {}
+
+
 SYSTEM_PROMPT = """Ты — редактор районной новостной ленты ВКонтакте. Тебе дают
 несколько новостей, которые сегодня не вышли в ленту. Для каждой напиши
 короткий пересказ своими словами — 1–2 предложения, до 200 знаков.
@@ -311,6 +323,11 @@ async def collect_candidates(
 
     rows = await _candidate_rows(session, region_code, since=since, scan_limit=limit * 20)
 
+    # ZernoR: тот же рейтинг, что у ленты и квоты тем. Нет модели/гейта —
+    # прежняя формула, чтобы сборник не остался без сортировки.
+    zerno_scores = await _zerno_scores_for_rows(session, region_code, rows)
+    use_zerno = bool(zerno_scores)
+
     candidates: List[Dict[str, Any]] = []
     seen_texts = set()
     for row in rows:
@@ -332,7 +349,7 @@ async def collect_candidates(
                 "text": text,
                 "owner_id": owner_id,
                 "collected_at": getattr(row, "collected_at", None),
-                "score": _rating(row),
+                "score": zerno_scores.get(lip) if use_zerno else _rating(row),
                 "theme": getattr(row, "theme", None),
                 "photo_url": _first_photo_url(getattr(row, "media", None)),
             }
@@ -382,6 +399,9 @@ async def collect_candidate_pool(
     excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
     rows = await _candidate_rows(session, region_code, since=since, scan_limit=POOL_SCAN_LIMIT)
 
+    zerno_scores = await _zerno_scores_for_rows(session, region_code, rows)
+    use_zerno = bool(zerno_scores)
+
     pool: List[Dict[str, Any]] = []
     for row in rows:
         lip = str(getattr(row, "lip", "") or "")
@@ -394,7 +414,7 @@ async def collect_candidate_pool(
                 "text": text,
                 "owner_id": _owner_id_from_lip(lip),
                 "collected_at": getattr(row, "collected_at", None),
-                "score": _rating(row),
+                "score": zerno_scores.get(lip) if use_zerno else _rating(row),
                 "theme": getattr(row, "theme", None),
                 "photo_url": _first_photo_url(getattr(row, "media", None)),
             }
@@ -471,6 +491,9 @@ async def collect_photo_candidates(
     banned_owners = {str(o) for o in exclude_owner_ids or () if str(o or "").strip()}
     rows = await _photo_rows(session, region_code, since=since, scan_limit=limit * 20)
 
+    zerno_scores = await _zerno_scores_for_rows(session, region_code, rows)
+    use_zerno = bool(zerno_scores)
+
     out: List[Dict[str, Any]] = []
     for row in rows:
         lip = str(getattr(row, "lip", "") or "")
@@ -488,7 +511,7 @@ async def collect_photo_candidates(
                 "owner_id": owner_id,
                 "photo_url": url,
                 "collected_at": getattr(row, "collected_at", None),
-                "score": _rating(row),
+                "score": zerno_scores.get(lip) if use_zerno else _rating(row),
             }
         )
 
@@ -514,6 +537,9 @@ async def collect_photo_candidate_pool(
     excluded = {str(lip) for lip in exclude_lips or () if str(lip or "").strip()}
     rows = await _photo_rows(session, region_code, since=since, scan_limit=POOL_SCAN_LIMIT)
 
+    zerno_scores = await _zerno_scores_for_rows(session, region_code, rows)
+    use_zerno = bool(zerno_scores)
+
     pool: List[Dict[str, Any]] = []
     for row in rows:
         lip = str(getattr(row, "lip", "") or "")
@@ -528,7 +554,7 @@ async def collect_photo_candidate_pool(
                 "owner_id": _owner_id_from_lip(lip),
                 "photo_url": url,
                 "collected_at": getattr(row, "collected_at", None),
-                "score": _rating(row),
+                "score": zerno_scores.get(lip) if use_zerno else _rating(row),
             }
         )
     return pool

@@ -11,7 +11,7 @@
 | [ZernoDC](ZernoDC.md) | 1.0.0 | prod | `zernodc/1` | категоризация сообществ Discovery |
 | [ZernoCV](ZernoCV.md) | 0.1.0 | prod | `zernocnv/1` | LLM-стадия конвейера сайтов (accept/reject + рубрика) |
 | [ZernoAJ](ZernoAJ.md) | 0.1.0 | prod | `zernoadj/1` | судья рекламных заявок `ad_cabinet` |
-| [ZernoR](ZernoR.md) | 0.1.0 | experimental | `zerne-rating/2` | рейтинг постов (в контур не введена) |
+| [ZernoR](ZernoR.md) | 1.0.0 | prod | `zerne-rating/3` | рейтинг постов: отбор и сортировка |
 
 - `catalog.json` — машиночитаемый манифест (версии, форматы, исходники, модель, окружение, метрики, история версий).
 - `<Сеть>.md` — карточка сети: назначение, модель, обучение, развёртывание, обновление, ограничения.
@@ -28,15 +28,18 @@
    карточки сети; проверить `format` в JSON-шапке и при желании sha256 из `catalog.json`.
    Путь можно переопределить: `ZERNE_MODEL_PATH`, `ZERNE_DISCOVERY_MODEL_PATH`,
    `ZERNE_CONVEYOR_MODEL_PATH`, `ZERNE_ADJ_MODEL_PATH`.
+   Для ZernoR — `ZERNE_RATING_PATH` (по умолчанию `classifier_run/zerne/rating.json`).
 3. **Env** (файл окружения устройства):
    - ZernoSP: `ZERNE_ENGINE_ENABLED=1`, `ZERNE_FILTER_ENABLED=1`, `ZERNE_FILTER_THRESHOLD=0.95`
    - ZernoDC: `DISCOVERY_ENGINE=zerne`
    - ZernoCV: `CONVEYOR_ENGINE=zerne`
    - ZernoAJ: `AD_NEURAL_MODE=assist`, `AD_NEURAL_ENGINE=zerne`
+   - ZernoR: `ZERNE_RATING_ENABLED=1`
 4. **Перезапуск** затронутых задач (`infra/windows/stop-unit.ps1 -TaskName <задача> -Start`):
    ZernoSP — `setka-celery-worker`, `setka-celery-worker-wave`, `setka`;
    ZernoDC — `setka-celery-worker`, `setka-celery-worker-wave`, `setka`;
    ZernoCV — `setka-celery-worker`; ZernoAJ — `setka-celery-worker`, `setka-celery-worker-ads`.
+   ZernoR — `setka-celery-worker`, `setka-celery-worker-wave`, `setka`.
 5. **Проверка:** `GET /api/health/full` → 200 healthy; smoke
    `scripts/smoke_test.py --region mi --theme novost`; для конвейера — задача
    `run_content_conveyor` (9:20/14:20/19:20), для судьи — `scan_suggested_ads`
@@ -44,6 +47,7 @@
 6. **Откат:** переменной окружения из карточки сети (ZernoSP — `ZERNE_ENGINE_ENABLED=0`;
    ZernoDC — `DISCOVERY_ENGINE=minimax`; ZernoCV — `CONVEYOR_ENGINE=minimax`;
    ZernoAJ — `AD_NEURAL_ENGINE=llm` или `AD_NEURAL_MODE=off`).
+   ZernoR — `ZERNE_RATING_ENABLED=0` (возврат к `post_rating`).
 
 ## Версионирование и обновления
 

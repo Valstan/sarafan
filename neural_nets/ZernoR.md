@@ -1,28 +1,73 @@
-# ZernoR — рейтинговая микросеть (эксперимент)
+# ZernoR — рейтинг постов: один общий балл из многих сигналов
 
-**Версия:** 0.1.0 · **Статус:** experimental · **Формат модели:** `zerne-rating/2`
+**Версия:** 1.0.0 · **Статус:** prod · **Формат модели:** `zerne-rating/3`
 
 ## Назначение
 
-Экспериментальная оценка поста по признакам (views, likes, comments, reposts, age, media, text_len, engagement_rate); в боевой контур не введена (P300).
+Рейтинг для отбора и сортировки постов в конвейере САРАФАНА. Один балл
+объединяет охват, лайки, комментарии, репосты, возраст, медиа, длину текста,
+размер сообщества-источника и главной группы района. Нормализация на размер
+аудитории не даёт крупным сообществам/районам монополизировать ленту, а
+байесовское сглаживание не даёт посту с тремя просмотрами получить
+«100 % вовлечённости».
+
+**Квоты тем сохраняются:** рейтинг — ключ выбора «лучших внутри темы», а
+потолки долей и правило непустой волны остаются в `modules/classifier/quota.py`.
+Порядок публикации по-прежнему: срочное → свежее → рейтинг.
 
 ## Модель и версия
 
-- файл: `classifier_run/zerne/rating.json` (476 Б, sha256 `5c683a66c7f7de9e22485d36a837f9d3d5a175ec5875d3650116f81f753c3729`);
-- исходники: `modules/classifier/zerne/rating.py`, `net.py`, `scripts/zerne_rating_train.py`, `tests/test_classifier/test_zerne.py`.
+- файл: `classifier_run/zerne/rating.json` (702 Б, sha256 `1b6067b6c47ecb616060e5edd64e86a7d5c8d0ff6c47bdc161e55927ab94a0fc`);
+- формат `zerne-rating/3`: JSON-шапка + 16 весов линейной ridge-модели;
+- признаки: `log_views`, `log_likes`, `log_comments`, `log_reposts`, `log_engagement`, `smoothed_engagement_rate`, `comments_rate`, `reposts_rate`, `log_age_hours`, `has_media`, `log_text_len`, `log_community_members`, `log_region_members`, `log_views_per_member`, `log_engagement_per_member`, `log_views_per_region`;
+- исходники: `modules/classifier/zerne/rating.py`, `modules/classifier/zerne/rating_runtime.py`, `scripts/zerne_rating_train.py`, `tests/test_classifier/test_zerne.py`, `tests/test_classifier/test_zerne_rating_runtime.py`.
 
 ## Обучение
 
-Команда: `.\venv\Scripts\python.exe scripts\zerne_rating_train.py`. Holdout Spearman 0,6925 против baseline 0,3705, bucket accuracy 46,4 %; признаки включают те же метрики, что и цель — не предсказатель будущего рейтинга.
+### Как устроена и чему учится
+
+- **Цель обучения** — относительный успех поста среди постов того же района и
+  темы: среднее трёх ранговых перцентилей (логированный охват на подписчика,
+  сглаженная вовлечённость, логированный отклик на подписчика). Это не
+  «предсказание будущего», а обучаемая сводка наблюдаемых сигналов;
+- **мировая практика:** Wilson/Bayesian shrinkage для малых выборок,
+  нормализация на размер аудитории, rank aggregation (Borda) вместо сравнения
+  несопоставимых шкал, сглаживание `engagement/(views+prior)`;
+- **обучение:** ridge-регрессия на стандартизованных признаках (stdlib, без numpy),
+  разрез по времени: последние 7 дней — holdout, итоговая модель — на всех данных;
+- **порог/хвост:** пост без измеренных просмотров получает `score=None` и уходит
+  в хвост очереди, а не наверх; темы в признаки не вшиты.
+
+## Замер (02.01.2027, 45 дней, holdout 24 612 постов)
+
+| Метрика | ZernoR | post_rating | baseline «просмотры» |
+|---|---|---|---|
+| Spearman с целью | **0,7629** | 0,7453 | 0,2725 |
+| Средняя цель top-3 | **0,8243** | 0,8048 | 0,6985 |
+
+Обучение: `scripts/zerne_rating_train.py --days 45 --holdout-days 7 --limit 200000`.
 
 ## Развёртывание
 
-Не развёрнута в контуре; эксперимент (P300). Запуск только вручную/скриптом.
+- env: `ZERNE_RATING_ENABLED=1` (гейт, дефолт выкл); `ZERNE_RATING_PATH` — опционально;
+- перезапуск: `setka-celery-worker`, `setka-celery-worker-wave`, `setka`;
+- проверка: `GET /api/health/full` → 200 healthy; smoke `scripts/smoke_test.py --region mi --theme novost`;
+- в контуре рейтинг ставится в `selection.apply_wave_selection` до квоты тем и
+  читается квотой, `BulletinBuilder`, `headliner` и `daily_digest`;
+- откат: `ZERNE_RATING_ENABLED=0` — мгновенно возвращается `post_rating`, модель можно оставить.
 
 ## Обновление и версии
 
-После правок `rating.py`/`scripts/zerne_rating_train.py` — `neural_catalog.py bump zernor ...` + `hash`; при вводе в контур — статус `prod` и отдельный ADR/разбор.
+Модель переобучается командой выше; после правок `rating.py`/`rating_runtime.py`/
+`scripts/zerne_rating_train.py` — `neural_catalog.py bump zernor ...`, затем `hash zernor`.
+Гейт `scripts/neural_nets_gate.py` (pre-commit + CI) следит за версией и форматом.
 
 ## Ограничения
 
-В контур не введена; признаки пересекаются с целью; для будущего рейтинга нужны признаки, известные до публикации.
+- цель строится по наблюдаемым метрикам, а не по будущему поведению нашей
+  аудитории; для честного предсказания нужны отдельные данные о наших публикациях;
+- размер района внутри одного района — константа, поэтому влияет на
+  сопоставимость регионов, а не на порядок постов внутри района;
+- линейная модель; признаки и веса читаются глазами, но из-за коллинеарности
+  знак отдельного веса не равен «больше — всегда лучше»;
+- без измеренных просмотров поста балла нет — он в хвосте (как и в прежней формуле).
