@@ -52,6 +52,7 @@ from modules.classifier.zerne.net import (
     TRASH_THEME,
     Decision,
 )
+from modules.donor_local_only import is_local_post, rule_for_owner
 
 #: Версия формата модели. Новая цифра — при смене раскладки файла.
 FORMAT = "zernosp/1"
@@ -369,8 +370,23 @@ class FeatureSpace:
         if foreign_localities:
             add("hasforeign")
             add("foreign:" + str(min(foreign_localities, 5)))
-        if region and any(word in self.region_words.get(region, ()) for word in word_set):
+        own_name = bool(
+            region and any(word in self.region_words.get(region, ()) for word in word_set)
+        )
+        if own_name:
             add("ownname")
+        if owner:
+            # Взаимодействие «сообщество × есть ли свой топоним»: без него
+            # линейная голова не отличает пост донора не про наш район от
+            # обычного поста без локального слова.
+            add("olo:" + owner + ":" + ("1" if own_localities else "0"))
+            add("ono:" + owner + ":" + ("1" if own_name else "0"))
+            # Правило «донор — только свой район» (modules/donor_local_only.py):
+            # сеть видит его решение отдельным признаком и учится на метках,
+            # которые relabel-шаг обучения ставит по тому же правилу.
+            if rule_for_owner(owner) is not None:
+                local, _cues = is_local_post(body, owner)
+                add("drl:" + owner + ":" + ("1" if local else "0"))
 
         if context.get("dup_region"):
             add("dup_region")

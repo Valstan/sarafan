@@ -45,6 +45,7 @@ sys.path.insert(0, str(_ROOT))
 from modules.classifier.zerne.corpus import (  # noqa: E402
     LabeledPost,
     action_head_samples,
+    apply_donor_local_rules,
     fetch_canonical_themes,
     fetch_labeled,
     fetch_owner_metadata,
@@ -298,6 +299,9 @@ async def _load_corpus(
                     themes=themes or None,
                     operator_only=args.operator_only,
                 )
+                # Правило «донор — только свой район»: не про район — delete
+                # (метка оператора главнее, её apply_donor_local_rules не трогает).
+                posts = apply_donor_local_rules(posts)
                 owner_meta = await fetch_owner_metadata(session)
                 region_meta = await fetch_region_metadata(session)
             return themes, posts, owner_meta, region_meta
@@ -386,13 +390,19 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             shuffled = list(fit_posts)
             rng.shuffle(shuffled)
             for index, post in enumerate(shuffled):
+                if post.source == "operator":
+                    weight = args.operator_weight
+                elif post.source == "rule":
+                    weight = args.rule_weight
+                else:
+                    weight = 1.0
                 net.train_example(
                     post.text,
                     post.action,
                     post.theme,
                     context=post_context(post),
                     alpha=args.alpha,
-                    weight=args.operator_weight if post.source == "operator" else 1.0,
+                    weight=weight,
                 )
                 if index and index % 20000 == 0:
                     print(
@@ -490,6 +500,8 @@ async def train(args: argparse.Namespace) -> Dict[str, Any]:
             "operator_only": bool(args.operator_only),
             "operator": sum(1 for p in train_posts if p.source == "operator"),
             "operator_weight": args.operator_weight,
+            "rule": sum(1 for p in train_posts if p.source == "rule"),
+            "rule_weight": args.rule_weight,
             "themes": len(theme_classes),
             "action_classes": action_classes,
         },
@@ -719,6 +731,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         type=float,
         default=2.0,
         help="вес правки оператора при обучении ZernoSP (согласие — 1.0)",
+    )
+    ap.add_argument(
+        "--rule-weight",
+        type=float,
+        default=2.0,
+        help="вес примера правила донора («только свой район») при обучении ZernoSP",
     )
     ap.add_argument(
         "--loss",

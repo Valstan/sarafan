@@ -553,6 +553,30 @@ def parse_and_publish_theme(
             except Exception:  # pragma: no cover - разбор не валит волну
                 logger.warning("разбор источников не удался — волна идёт как была", exc_info=True)
 
+            # 5a2. Правило донора «только свой район» (решение владельца 01.01.2027):
+            #      посты «Первого Малмыжского» не про Малмыжский район в волну
+            #      не идут. Жёстко и до классификатора: правило не зависит от
+            #      модели и не глохнет при fail-open движка.
+            try:
+                from modules.donor_local_only import filter_posts_by_donor_rule
+
+                before_donor_rule = len(posts)
+                posts, donor_rule_dropped = filter_posts_by_donor_rule(posts)
+                if donor_rule_dropped:
+                    parser_stats["posts_filtered_donor_local"] = before_donor_rule - len(posts)
+                    logger.info(
+                        "Правило донора «только свой район» (%s/%s): убрано %d из %d",
+                        region_code,
+                        theme,
+                        before_donor_rule - len(posts),
+                        before_donor_rule,
+                    )
+            except Exception:  # pragma: no cover - правило не валит волну
+                logger.warning(
+                    "Правило донора «только свой район» не отработало — волна идёт как была",
+                    exc_info=True,
+                )
+
             # 5b. Нейро-фильтр ВНУТРИ волны (заказ владельца 2026-08-19).
             #     `blocked_lips` выше применяет вердикты, вынесенные РАНЬШЕ, а по
             #     свежесобранным постам их не бывает по построению: волна сама их
