@@ -5,61 +5,55 @@
 **Status:** ACTIVE
 **Updated:** 2027-01-01
 **Branch:** `main`
-**Last release in prod:** `bced3d5` — ZernoDC (Discovery-категоризация), выкачен 01.01 00:40 (модель `classifier_run/zerne/discovery.zrn`, `DISCOVERY_ENGINE=zerne`, воркер перезапущен, health `healthy`); до этого `7e55562` — P306, воркер `ads` (31.12 19:09).
+**Last release in prod:** `fb65cf3` — ZernoAJ (судья рекламных заявок, assist) 01.01.2027 20:59; до этого `2df16ee` — ZernoCV (конвейер сайтов) 17:41, `eba8d55` — правило донора «Первый Малмыжский»; `4b9d867` — каталог нейросетей (docs).
 
 ---
 
 ## Текущая нитка
 
-**ЗЕРНО: ZernoSP — движок сортировки, ZernoDC — категоризация сообществ.** Владелец 31.12: «надо всю сортировку уже можно переключить на ЗерноСП… если я вношу правки, то при наличии какого-то количества правок владельца доучивать нейросеть»; 31.12 выбрана Discovery-категоризация для следующей микросети.
+**ЗЕРНО: локальные нейросети вместо мёртвых LLM-узлов + каталог.** Сессия 01.01.2027: (1) правило донора «Первый Малмыжский» (только Малмыжский район) — `modules/donor_local_only.py`; (2) **ZernoCV** — локальная микросеть LLM-стадии конвейера сайтов (`CONVEYOR_ENGINE=zerne`); (3) **ZernoAJ** — локальный судья рекламных заявок `ad_cabinet` (`AD_NEURAL_ENGINE=zerne`, `AD_NEURAL_MODE=assist`); (4) каталог `neural_nets/` с версиями, карточками, гейтом `scripts/neural_nets_gate.py` и письмом Мозгу `mailbox/to-brain/2027-01-01-neural-nets-catalog.md`.
 
-- **ZernoSP** — вся сортировка постов (`ZERNE_ENGINE_ENABLED=1`, ADR-0038): волны (`prepublish`) и `classify_pending_posts` пишут `source=zerne`; фильтр уверенного `delete` 0.95; выборочная проверка `sort=zerne_check`; чистка меток (`sort=cleaning`, очередь 2000); недельное переобучение — 03.01.2027 04:50; внеплановое — после 100 правок (`zerne_retrain_watch`, beat :03/:33). Активная модель — 31.12 01:53, holdout 20–27.12: действие 84,7 %, тема 73,6 %.
-- **ZernoDC** (PR #1488, `bced3d5`) — локальная softmax-модель категории сообщества (`modules/classifier/zerne/discovery.py`, формат `zernodc/1`, 17 категорий включая `union`, 2^17 корзин, калибровка уверенности по отрыву). Модель 1,25 МБ; holdout 622: 69,1 %; верхние 20 % по отрыву — 98,4 %. `DISCOVERY_ENGINE=zerne` включён 01.01 00:40; порог `changed_category` — `ZERNE_DISCOVERY_DRIFT_THRESHOLD=90`; `is_info_page` не предсказывается. 01.01 02:03 заполнены все **762** кандидата без `ai_category` (685 с постами VK, 77 без; статусы не менялись; уверенность: <50 — 352, 50–70 — 287, 70–90 — 87, 90+ — 36).
-- **ZernoR** — рейтинговая сеть: holdout Spearman 0,6925 против baseline 0,3705, bucket accuracy 46,4 %; в контур не введена (P300); признаки включают те же метрики, что и цель — не предсказатель будущего рейтинга.
-- **P306 закрыт** (PR #1484): `scan_inbound_dm_ads` вынесен в очередь/воркер `ads`; воркер `setka-celery-worker-ads` работает с 31.12 19:09.
-- **Мёртвые движки** (MiniMax-пул исчерпан, DeepSeek 402): переписывание постов (fail-open — исходный текст), `daily_digest` (механический фолбэк), LLM-стадия конвейера сайтов (157 failed ждут вердикта), судья рекламных заявок `ad_cabinet` (→ алгоритм), AI-черновики ответов (DeepSeek). `AD_NETWORK_ENGINE=algo` работает. Discovery-категоризация уже на ZernoDC.
-- **P307** (новый, 🟡): `local_status.py --json` — `posts_without_verdict` падает на `a.created_at` (в `collected_post_audit` такой колонки нет); остальные поля среза работают.
+- **ZernoSP** — движок сортировки (`ZERNE_ENGINE_ENABLED=1`), активная модель после правила донора (модель 01.01, 30 982 471 Б; прежняя `model.zrn.bak`), недельное переобучение 03.01 04:50.
+- **ZernoDC** — Discovery (`DISCOVERY_ENGINE=zerne`), модель 1,25 МБ.
+- **ZernoCV** — `classifier_run/zerne/conveyor.zrn` (0,95 МБ), holdout 337: action 81,0 % (vmalmyzhe 85,3 %, kultura 71,6 %), section 54 %; заголовок — первая строка поста, текст исходный; P308.
+- **ZernoAJ** — `classifier_run/zerne/adjudge.zrn` (0,09 МБ), holdout 176: accuracy 90,3 %, precision 47,8 %, recall 68,8 %; серая зона 21: tp 3/tn 16/fp 0/fn 2; P309.
+- **Каталог:** `neural_nets/catalog.json` (5 сетей), карточки `neural_nets/*.md`, README с развёртыванием; версии — semver; `scripts/neural_catalog.py` (list/check/bump/hash/bundle); гейт — pre-commit + отдельный шаг CI. Модели в git не лежат (`classifier_run/` в `.gitignore`).
+- **Мозг:** письмо о каталогизации/хранении исходников отправлено 01.01; ответа пока нет.
 
 ## Следующий шаг
 
-1. Наблюдать ZernoDC в ночном recheck 04:00: `health_status`/`changed_category`/`suggested_category` (порог 90), отчёт `discovery-recheck-nightly`; при необходимости поправить порог.
-2. Оператору — выборочно проверить заполненных кандидатов (у многих confidence <50); правки — через UI/`ai_category`.
-3. Наблюдать ZernoSP: `source=zerne`, очередь чистки (`/classifier` → «чистка меток»), фильтр 0.95; цель 90 % на всей выборке (сейчас 84,7 % на holdout 20–27.12); недельное переобучение 03.01 04:50 (`logs/zerne_retrain_status.json`).
-4. Наблюдать адаптивный пилот P304 (слоты 07:40…18:40).
-5. Блокер: пул MiniMax пуст (P295/P296) — переписывание/Discovery-LLM ждут; решить судьбу оставшихся мёртвых узлов (rewriter/конвейер/судья заявок).
-6. Починить P307 (`scripts/local_status.py` → `a.collected_at`/`published_at` + тест).
+1. Наблюдать **ZernoCV** в прогонах `run_content_conveyor` (09:20/14:20/19:20): `logs/celery-worker.log`, `conveyor_deliveries` (failed с вердиктом/без); рубрики «Культуры» — P308.
+2. Наблюдать **ZernoAJ** (`AD_NEURAL_MODE=assist`): сканы `scan_suggested_ads` (:25/:55) и `scan_inbound_dm_ads` (:05/:35) — точность серой зоны, ложные заявки; P309.
+3. Проверить недельное переобучение **ZernoSP** 03.01 04:50 (`logs/zerne_retrain_status.json`, `logs/zerne_retrain_report.json`); при регрессии — `model.zrn.bak`; P307 (`local_status.py`).
+4. Дождаться ответа **Мозга** на `mailbox/to-brain/2027-01-01-neural-nets-catalog.md`; если попросит — прислать `scripts/neural_catalog.py bundle` (zip ~25 МБ с моделями) или исходники файлами.
+5. Открытый **MANDATE** — P305 (единый канонический список тем); план `docs/experts/2026-12-28-edinyy-spisok-tem.md`.
 
 ## Контекст
 
-- **Знание:** `docs/ZERNO.md` — карточка ЗЕРНО (ZernoSP, ZernoDC, ZernoR; §12 — ZernoDC; §9 — происхождение идей); письма в Мозг `mailbox/to-brain/2026-12-31-zerne-knowledge-base.md` и `2026-12-31-zerne-provenance.md`.
-- **План:** нет активного плана; решения — P300, ADR-0034…0038, PR #1488.
-- **Связанные коммиты сессии:** `bced3d5` (#1488 — ZernoDC), `bd6fd8b` (#1489 — handoff), `fed32bd` (#1487 — происхождение идей), `27b0c0d` (#1486 — карточка ЗЕРНО), `69218a5` (#1485 — P306 закрыт), `7e55562` (#1484 — воркер `ads`), `342e094` (#1483 — ответ Мозгу про TokenHarbor).
-- **Прод:** локальная машина владельца; `setka`, `setka-postgres`, `setka-redis`, `setka-public-tunnel`, `setka-celery-beat`, `setka-celery-worker`, `setka-celery-worker-wave`, `setka-celery-worker-ads`, `setka-vk-bot`, `setka-radar-intake` — Running; `setka-watchdog` — Ready; `/api/health/full` — 200 `healthy`; `DISCOVERY_ENGINE=zerne`; модель ZernoDC на месте.
-- **Тесты:** полный `pytest tests/ -q` — 5973 passed, 37 skipped, 1 known local fail (`test_daemon_local_mode_runs_command_without_ssh`, WSL), 335 с; CI `test (3.12)` зелёный; pre-commit зелёный.
+- **Знание:** `docs/ZERNO.md` §10 (ссылки), §12 ZernoDC, §13 донор, §14 ZernoCV, §15 ZernoAJ; `neural_nets/README.md` + `catalog.json`; разборы `docs/experts/2027-01-01-*.md`; P308/P309/P307/P305/P300.
+- **Связанные коммиты сессии:** `eba8d55` (#1491 — правило донора), `2df16ee` (#1492 — ZernoCV), `fb65cf3` (#1493 — ZernoAJ), `4b9d867` (#1494 — каталог нейросетей + письмо Мозгу).
+- **Прод:** локальная машина владельца; задачи `setka*` Running (watchdog Ready); `/api/health/full` 200; env: `ZERNE_ENGINE_ENABLED=1`, `DISCOVERY_ENGINE=zerne`, `CONVEYOR_ENGINE=zerne`, `AD_NEURAL_MODE=assist`, `AD_NEURAL_ENGINE=zerne`.
+- **Тесты:** 6006 passed, 37 skipped, 1 known local fail (WSL `test_daemon_local_mode_runs_command_without_ssh`); CI `test (3.12)` зелёный; pre-commit зелёный.
 - **Открытых PR:** нет.
 
 ## Failed approaches (этой нитки)
 
-- **Онлайн-обучение линейных голов на каждом вердикте шагом 0.1 без L2** — модель ушла 84,7 % → 81,9 % на одном holdout (переобучение на свежий поток). Теперь только на ошибке, шаг 0.01 (ADR-0035).
-- **Сравнение новой `accuracy_all` со старой сохранённой статистикой** — окна holdout разные. Теперь `--compare-model` на том же holdout.
-- **`stop-unit.ps1 -TaskName setka` из обычной сессии** — Access denied; нужен повышенный PowerShell.
-- **Сдвиг порога классов ZernoSP** для баланса publish/delete — прироста не дал, отброшен.
-- **Оставлять Redis-ключ брони после исключения `apply_async`** — следующий тик видел `already_dispatched` без волны; теперь ключ снимается (P306).
-- **ZernoDC: доверять softmax-уверенности** — модель переуверена (0.9+ на 610/622 при точности ~74 %); теперь калибровка по отрыву `top1−top2`.
-- **ZernoDC: заполнять старых кандидатов без постов** — 470/762 получили confidence <50; сначала добирать последние посты VK (сделано в фоновом прогоне 01.01).
+- **ZernoCV: учить на `--limit 60000` и сравнивать на свежем holdout** — 85,3 % против активной 91,8 %; полный корпус 381k дал 90,06 %, а на чистом старом окне 10–17.12 новая 95,55 % против 95,45 %. **Не делать вывод «новая хуже» по свежему holdout без учёта онлайн-обучения активной и без полного корпуса.**
+- **ZernoCV: рубрики «Культуры» через `section_hints`** — подсказки по названиям не подняли section (14 %); лечится данными/отдельной логикой, вынесено в P308. **Не считать подсказку второй правдой.**
+- **ZernoAJ: считать `route` inbound_dm золотой меткой** — это решение алгоритма, а не оператора; latest `ad_network_verdicts` меняет исход (69 ad_request → 16 в latest). **Брать latest по ad_request_id, hold исключать, P309.**
+- **ZernoSP: онлайн-обучение шагом 0.1 без L2** — модель ушла 84,7→81,9 %; только на ошибке, шаг 0.01 (ADR-0035).
+- **Ручной `run_content_conveyor` из `python -c`** — доставка падает `network` по 3 попыткам (http_status 0), сайты обрабатываются последовательно; 2 поста за 5 мин — это не модель. Штатное расписание 9:20/14:20/19:20.
 
 ## Открытые вопросы для пользователя
 
-1. ZernoSP: принять 84,7 % как текущий уровень и как двигаться к 90 % (чистка меток / ансамбль / word2vec)?
-2. Фильтр: порог 0.95 оставить или ужесточить до 0.97; включать ли его в вечернюю сводку?
-3. Пул MiniMax (P295/P296) — нужны действия владельца.
-4. Адаптивный пилот P304 — расширять/откатить?
-5. ZernoDC: порог дрейфа 90 и порог переобучения 100 правок — оставлять? Заполненных кандидатов проверять выборочно?
+1. P305: как мапить спорные legacy-ключи (`union`, `setka`, `oblast`, `neighbors`, `addons`, `promyshlennost`) на 9 канонических тем и где источник правды — модуль-контракт + БД-зеркало или только БД?
+2. P308/P309: устраивает ли качество ZernoCV (рубрики «Культуры») и ZernoAJ (серая зона) для боя или наблюдать/откатить `CONVEYOR_ENGINE=minimax` / `AD_NEURAL_ENGINE=llm`?
+3. Пул MiniMax (P295/P296) — судьба оставшихся генеративных узлов (rewriter/daily_digest/черновики) за владельцем.
+4. ZernoSP: принять 84,7 % (модель 20–27.12) как текущий уровень и как двигаться к 90 %?
 
 ## Не забыть (low-priority)
 
-- **P307** — `local_status.py` бэклог постов без вердикта; **P304** — адаптивный пилот; **P303** — `/schedule` не управляет волнами; **P305** — единый список тем; **P300** — ЗЕРНО/решения; **P214** — медиа в вечерней сводке; **P297/P298** — рекламная сеть; **P249/P294** — туннель витрины/DNS; **P214**.
-- **P306** — закрыт; **P286** — токен раздела КАРМАНА всё ещё не читается (`prompts_fetch` падает).
+- **P307** — `local_status.py` `created_at`; **P305** — единый список тем; **P308/P309** — качество ZernoCV/ZernoAJ; **P300** — ЗЕРНО/решения; **P304** — адаптивный пилот; **P214** — медиа в вечерней сводке; **P249/P294** — туннель витрины/DNS; **P286** — токен раздела КАРМАНА.
 
 ---
 
