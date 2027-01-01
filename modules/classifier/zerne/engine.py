@@ -25,6 +25,8 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence
 
+from modules.donor_local_only import is_local_post, rule_for_owner
+
 logger = logging.getLogger(__name__)
 
 #: Значение ``source`` у вердиктов ZernoSP в ``content_classifications``.
@@ -76,6 +78,31 @@ def verdicts_from_net(
             skipped_no_text += 1
             continue
         if not lip or not region:
+            continue
+        owner = str(lip).split("_")[0]
+        rule = rule_for_owner(owner)
+        if rule is not None and not is_local_post(text, owner)[0]:
+            # Правило донора «только свой район» (решение владельца 01.01.2027):
+            # пост «Первого Малмыжского» не про Малмыжский район — delete,
+            # не спрашивая сеть. Правка оператора на применение не влияет:
+            # её читает enforce/selector (человек главнее).
+            verdicts.append(
+                ClassifierVerdict(
+                    lip=lip,
+                    theme=TRASH_THEME,
+                    action="delete",
+                    confidence=100,
+                    model=MODEL_NAME,
+                    text=text,
+                    url=str(post.get("url") or ""),
+                    region_code=region,
+                    reasoning=(
+                        f"ZernoSP: delete (100%), тема: мусор — правило донора "
+                        f"«{rule.get('title') or owner}»: не про "
+                        f"{rule.get('district') or 'свой район'}"
+                    ),
+                )
+            )
             continue
         suggestion = net.assess(text, _context(lip, region))
         action = str(suggestion.get("action") or "").strip().lower()

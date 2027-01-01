@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from modules.donor_local_only import extra_localities, is_local_post, rule_for_owner
+
 #: Действия, которые сеть вообще различает.
 ACTIONS: Tuple[str, ...] = ("publish", "delete", "hold")
 
@@ -150,6 +152,12 @@ async def fetch_region_metadata(session) -> Dict[str, Dict[str, Any]]:
             except (TypeError, ValueError):
                 localities = []
         info["localities"] = [str(x) for x in (localities or [])]
+    # Локалитеты из правил доноров («только свой район»): в region_configs
+    # Малмыжского района сейчас три пункта, а правило знает весь район.
+    for code, info in out.items():
+        extra = extra_localities(code)
+        if extra:
+            info["localities"] = list(dict.fromkeys([*info["localities"], *extra]))
     return out
 
 
@@ -218,6 +226,31 @@ async def fetch_labeled(
                 reviewed_at=reviewed_at,
             )
         )
+    return out
+
+
+def apply_donor_local_rules(posts: Sequence[LabeledPost]) -> List[LabeledPost]:
+    """Привести метки к правилу «донор — только свой район».
+
+    Для доноров из :data:`modules.donor_local_only.OWNER_RULES` пост не про
+    свой район — это ``delete``/«мусор», даже если прежняя метка говорила
+    ``publish`` (например, областная новость). Так ZernoSP учится на том же
+    правиле, которое применяется в бою. Метка оператора (``source=operator``)
+    главнее правила: человек уже решил сам.
+    """
+    out = list(posts)
+    for post in out:
+        owner = post.lip.split("_")[0] if post.lip else ""
+        rule = rule_for_owner(owner)
+        if rule is None or post.source == "operator":
+            continue
+        local, _cues = is_local_post(post.text, owner)
+        if local:
+            continue
+        if post.action != "delete":
+            post.action = "delete"
+            post.theme = "мусор"
+            post.source = "rule"
     return out
 
 
