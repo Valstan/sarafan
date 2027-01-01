@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from config.content_conveyor import get_conveyor_engine
@@ -304,12 +305,95 @@ def _call_opencode(body: Dict[str, Any]):
     }
 
 
+def fallback_title(text: str, limit: int = 90) -> str:
+    """Заголовок для локальной микросети: первая строка/предложение поста.
+
+    Генерация заголовка — не задача линейной модели; берём первую содержательную
+    строку, чистим ведущие эмодзи/пунктуацию и обрезаем до лимита. Это лучше,
+    чем пустой заголовок, из-за которого доставка отклоняет пост.
+    """
+    raw = (text or "").strip()
+    line = ""
+    for candidate in raw.splitlines():
+        candidate = candidate.strip()
+        candidate = re.sub(r"^[^\wА-Яа-яЁё0-9]+", "", candidate).strip()
+        if candidate:
+            line = candidate
+            break
+    if not line:
+        line = raw.strip()
+    line = re.sub(r"\s+", " ", line)
+    if len(line) > limit:
+        line = line[:limit].rstrip() + "…"
+    return line
+
+
+def _classify_zerne(
+    post: Dict[str, Any],
+    *,
+    site: str,
+    sections: Sequence[str],
+) -> Dict[str, Any]:
+    """Локальная микросеть ZernoCV вместо LLM (CONVEYOR_ENGINE=zerne)."""
+    from modules.classifier.zerne.conveyor import ConveyorNet
+
+    net = ConveyorNet.load()
+    if net is None:
+        return {"ok": False, "reason": "zerne:no_model"}
+    text = str(post.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "reason": "empty_text"}
+    lip = str(post.get("lip") or "")
+    from modules.conveyor.section_hints import section_hints
+
+    context = {
+        "site": site or "",
+        "theme": str(post.get("theme") or ""),
+        "owner": lip.split("_")[0] if lip else "",
+        "region": str(post.get("region_code") or ""),
+        "media": post.get("media") or [],
+        "section_hints": section_hints(text, site or ""),
+    }
+    try:
+        from modules.classifier.zerne.hook import load_cached
+
+        sp = load_cached()
+        if sp is not None:
+            suggestion = sp.assess(
+                text,
+                {
+                    "region": context["region"] or "mi",
+                    "owner": context["owner"],
+                    "lip": lip,
+                },
+            )
+            context["sp_action"] = str(suggestion.get("action") or "")
+            context["sp_theme"] = str(suggestion.get("theme") or "")
+    except Exception:  # noqa: BLE001 — признак необязателен
+        pass
+    decision = net.decide(text, context)
+    if decision.get("action") != "accept":
+        return {"ok": False, "reason": "zerne_reject: локальная модель: не для сайта"}
+    raw = {
+        "action": "accept",
+        "section": str(decision.get("section") or ""),
+        "title": fallback_title(text),
+        "text": text,
+    }
+    verdict, refusal = parse_verdict(raw, post, sections=sections)
+    if verdict is None:
+        return {"ok": False, "reason": refusal}
+    verdict["local_confidence"] = decision.get("confidence")
+    return {"ok": True, "verdict": verdict, "usage": {"total_tokens": 0}}
+
+
 def classify(
     post: Dict[str, Any],
     *,
     sections: Sequence[str],
     rules: str = "",
     api_key: Optional[str] = None,
+    site: str = "",
 ) -> Dict[str, Any]:
     """Классифицировать один пост. Возвращает ``{ok, verdict?, reason?, usage?}``.
 
@@ -319,6 +403,8 @@ def classify(
     новости нет на сайте».
     """
     engine = get_conveyor_engine()
+    if engine == "zerne":
+        return _classify_zerne(post, site=site, sections=sections)
     key = api_key if api_key is not None else get_api_key()
     if engine != "minimax" and not key:
         # Ключ DeepSeek нужен только платному пути: MiniMax ходит через аккаунты

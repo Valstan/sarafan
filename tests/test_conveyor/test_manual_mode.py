@@ -41,7 +41,7 @@ def wired(monkeypatch):
     """Подменяет обе внешние границы и **считает вызовы модели**."""
     calls = {"classify": [], "deliver": []}
 
-    def fake_classify(post, *, sections, rules="", api_key=None):
+    def fake_classify(post, *, sections, rules="", api_key=None, site=""):
         calls["classify"].append(post["lip"])
         return {"ok": True, "verdict": {**_accept(), "section_known": True}}
 

@@ -42,7 +42,7 @@ def wired(monkeypatch):
 
     calls = {"classify": [], "deliver": []}
 
-    def fake_classify(post, *, sections, rules="", api_key=None):
+    def fake_classify(post, *, sections, rules="", api_key=None, site=""):
         calls["classify"].append(post["lip"])
         calls["rules"] = rules
         return calls.get("classify_result", _accept())
@@ -96,7 +96,7 @@ async def test_classify_runs_outside_event_loop(db_session, wired, monkeypatch):
     """
     seen = {}
 
-    def fake_classify(post, *, sections, rules="", api_key=None):
+    def fake_classify(post, *, sections, rules="", api_key=None, site=""):
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -198,7 +198,7 @@ async def test_one_bad_post_does_not_stop_the_run(db_session, wired, monkeypatch
     """Падение на одном посте не рушит прогон — остальные доезжают."""
     monkeypatch.setenv("VMALMYZHE_INGEST_KEY", "k")
 
-    def boom(post, *, sections, rules="", api_key=None):
+    def boom(post, *, sections, rules="", api_key=None, site=""):
         if post["lip"] == "1_10":
             raise RuntimeError("модель икнула")
         return _accept()
